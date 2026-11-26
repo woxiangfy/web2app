@@ -223,7 +223,7 @@ win:
 
 | 方案 | 自有产物体积 | 前提 / 代价 |
 |---|---|---|
-| **Tauri 2（本仓已有 `webview-app/`）** | 实测 `web2app.exe` **11.06 MB**（另有 sidecar `w2a-proxy.exe` 3.58 MB） | 依赖系统 WebView2：本机固定运行时实测 **860.81 MB**（其中 `msedge.dll` 332.14 MB）；`tauri.conf.json` 未配 `webviewInstallMode` ⇒ 走 Tauri 默认 `downloadBootstrapper`，老机器需联网安装 |
+| **Tauri 2（本仓已有 `webview-app/`）** | 实测 `web2app.exe` **11.06 MB**（另有 sidecar `w2a-proxy.exe` 3.58 MB） | 依赖系统 WebView2：本机固定运行时实测 **860.81 MB**（其中 `msedge.dll` 332.14 MB）；安装器现显式配 `webviewInstallMode = embedBootstrapper`（安装包 +1.8MB 内置引导器），老机器装包时自动补装运行时（2026-11-26） |
 | mini-electron / miniblink | 几 MB（`mini-electron.exe` 几百 KB + `nodejs.dll`） | 官方自称实现 ~90% Electron API；**Windows only、Blink 版本落后、单进程多线程架构、session 相关模块缺失、商业支持模式**。本项目依赖 `WebContentsView` 多页签 + session 隔离 + 现代 Web 标准 ⇒ **不适用** |
 | Neutralino / Sciter / 直连 WebView2 | 1–10 MB | 都要重写壳层，Web 标准覆盖面比 Chromium 窄 |
 

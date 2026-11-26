@@ -70,7 +70,9 @@ webview-app/
 
 - **Rust** 工具链（stable，建议 ≥ 1.70）
 - **Windows**
-  - Windows 10/11 + WebView2 Runtime（Win11 自带；Win10 一般已预装，否则去微软官网安装）
+  - Windows 10/11 + WebView2 Runtime（Win11 自带；Win10 一般已预装）。安装版（MSI/NSIS）会自带引导器，
+    安装时自动检测并在缺失时静默安装；单文件绿色版不经过安装器，缺失时会弹原生提示 + 官方下载链接
+    （`src/webview2_guard.rs`）
   - Visual Studio 生成工具（含「使用 C++ 的桌面开发」工作负载）
 - **Android**：JDK 17、Android SDK + NDK、已执行过 `cargo tauri android init` —— 版本策略与细节见 [android.md](android.md)
 
@@ -87,6 +89,13 @@ cargo build --release
 cargo install tauri-cli --version "^2"
 cargo tauri build
 ```
+
+> `bundle.windows.webviewInstallMode` 显式配成 `embedBootstrapper`（见 `tauri.conf.json`）：
+> 打包时 tauri-cli 会联网下载微软官方的 WebView2 引导器（约 1.8MB，缓存在 tauri 工具目录，
+> 之后不再重复下载）并嵌进安装包。安装时探测注册表，缺失才静默安装；
+> 选 NSIS 产物时用户能看到下载/安装进度页（与 Markpad 一致），MSI 全程静默。
+> 不需要这个兜底（例如内网强制预装运行时）可改成 `{"type":"skip"}` —— 但注意
+> `src/contract_tests/webview2_install_contract.rs` 会红灯，那是刻意的回归守卫。
 
 ## Android 构建
 
@@ -110,8 +119,8 @@ WebView2 钩子与配置清洗、`resolve-core` / `resolve-tool` 的加密往返
 capability / 跨文件事件名字面量（改动 `capabilities/*.json` 或注入脚本的事件名会被它拦下）。
 
 ```bash
-cargo test --all                # 全量单元测试（2026-11-08 实测 308 通过 / 6 ignored：resolve-core 19 +
-                                #   resolve-tool 22 + w2a-proxy 32/3 ignored + 主 crate 235/3 ignored）
+cargo test --all                # 全量单元测试（2026-11-26 实测 356 通过 / 6 ignored：resolve-core 19 +
+                                #   resolve-tool 22 + w2a-proxy 38/3 ignored + 主 crate 277/3 ignored）
 cargo test --all -- --ignored   # 真 DNS 端到端测试（需联网）：TXT 查询 → 验签 → 解密全链路
 ```
 

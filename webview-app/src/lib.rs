@@ -12,6 +12,7 @@
 //! - [`nav`]           导航 / 窗口会话登记数据枢纽（Navigation / BootReady / label 登记 / 导航原语）
 //! - [`bootstrap`]     启动编排（后台准备真实地址 → 就绪后导航；入口经 `nav` 回调转发）
 //! - [`webview_hooks`] Windows WebView2 原生事件钩子（鉴权/新窗口/下载/右键菜单）
+//! - [`webview2_guard`] Windows 启动前 WebView2 运行时检查（缺失时给提示 + 下载入口）
 //! - [`save_dialog`]   Windows 原生「另存为」对话框（下载落盘位置由用户决定）
 //! - [`tray`]          系统托盘 + 设置命令 + 窗口切换
 //! - [`window_state`]  窗口几何持久化（仅桌面端）
@@ -98,6 +99,10 @@ mod probe;
 // Windows 专属：WebView2 原生事件钩子。
 #[cfg(windows)]
 mod webview_hooks;
+
+// Windows 专属：启动前 WebView2 运行时检查（绿色版不经过安装器，缺运行时须有提示）。
+#[cfg(windows)]
+mod webview2_guard;
 
 // Windows 专属：系统「另存为」对话框（下载时由用户决定落盘位置）。
 #[cfg(windows)]
@@ -197,6 +202,12 @@ fn probe_mode() -> bool {
 // 供移动端原生壳调用；桌面端该属性为空操作，等价于一个普通 pub fn。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 绿色版（`--no-bundle`）不经过安装器：缺 WebView2 时先弹提示，
+    // 否则 `Builder::build` 失败 + GUI 子系统无 stderr = 「双击没有任何反应」。
+    // ⚠️ 必须在 Builder 之前（WebView 创建失败就发生在那一步）。
+    #[cfg(windows)]
+    webview2_guard::ensure_installed();
+
     // 桌面端注册全局快捷键插件；移动端没有该能力，跳过。
     let builder = tauri::Builder::default()
         // 本地启动页：splash://localhost/。主窗口创建时立刻加载它（零网络、首帧即显示

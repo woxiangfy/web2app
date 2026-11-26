@@ -21,6 +21,8 @@
 //!   · `module_visibility_contract` —— 跨模块引用（`crate::a::b`）的目标必须是 pub：
 //!     平台专属模块（`probe` 等）的私有 fn 在 Windows 上「定义与调用一起被 cfg 摘掉」，
 //!     只有 Android 目标才会 `error[E0603]`（2026-11-19 打包 red 的回归守卫）。
+//!   · `webview2_install_contract` —— 安装器显式声明嵌入 WebView2 引导器；绿色版启动守卫
+//!     必须早于 `tauri::Builder` 且探全三处注册表 + 固定运行时覆盖（2026-11-26）。
 //!
 //! 2026-10-03 从 lib.rs 整体迁出：入口文件不该混装数百行测试（既有架构评审 P1-1）。
 //! ⚠️ 子模块位于 `src/contract_tests/`，比被测文件低一级目录 ⇒ 各子模块内 `include_str!`
@@ -111,3 +113,6 @@ mod settings_hotkey_contract;
 
 #[cfg(test)]
 mod module_visibility_contract;
+
+#[cfg(test)]
+mod webview2_install_contract;

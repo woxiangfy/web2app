@@ -87,6 +87,13 @@ Run workflow；`cleanup-runs.yml` 每日定时删除 3 天前的运行记录与�
 > `<app_name>.exe` 直接上传，由 GitHub 打成 **`<app_name>-portable.zip`**（文件名含应用名，
 > 且只有一层压缩，不会出现 "zip 套 zip"）。
 
+> **安装时的 WebView2 兜底（安装版/绿色版不同）**：`tauri.conf.json` 的
+> `bundle.windows.webviewInstallMode` 显式配置为 `embedBootstrapper` —— 打包时把微软官方引导器
+> （约 1.8MB）嵌进安装包，安装时探测注册表 `...\EdgeUpdate\Clients\{F3017226-…}`，缺失才静默安装。
+> NSIS 安装器会显示「Downloading WebView2 bootstrapper…」进度页（与 Markpad 截图同款 UI），
+> MSI（WiX）走同一条嵌入引导器的自定义动作但全程静默。**单文件绿色版不经过安装器**：
+> 缺失运行时由 `src/webview2_guard.rs` 弹原生提示并打开官方下载，不再「双击无反应」。
+
 配置模板见 **`config.example.json`**（复制到本地改好再粘贴即可）。
 
 两个名字字段的区分（很容易混）：
