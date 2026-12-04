@@ -25,6 +25,7 @@ import { needsSidecar } from './navigate'
 import { locateSidecar } from './sidecar'
 import { configRoot, floatIconPath, injectDir, injectFile, preloadPath } from './paths'
 import { isInternalUrl, isSplashUrl, navFailText } from './nav-text'
+import { buildUserAgent } from './user-agent'
 /**
  * ⚠️ 探针与冒烟自检是**开发期工具**，只用 `import type` 保留类型：
  * 运行期按需 `await import(...)`（2026-11-07 架构审查 H-4）。
@@ -160,6 +161,14 @@ const injectCache = new Map<string, string | null>()
 // - 开发态：项目根目录的 `config.json`（`pnpm run stage` 会把它同步到 `out/`）。
 const loaded = loadConfigAny([configRoot()])
 const cfg: AppConfig = loaded.config
+
+// ---------- 1.0 页面 User-Agent（单一真源在 user-agent.ts） ----------
+// Electron 默认会把 `web2app-electron/<版本>` 插进 UA 的「标准格式之外」位置，
+// 站点 UA 嗅探容易把它当未知浏览器。这里改成 `… Chrome/… Electron/… web2app/<版本>`；
+// 平台段（Windows / macOS / Linux、x64 / arm64）原样沿用 Electron 默认值，不做映射。
+// ⚠️ 必须在任何 webContents 创建**之前**赋值（`userAgentFallback` 在创建时被消费）。
+const defaultUserAgent = app.userAgentFallback
+app.userAgentFallback = buildUserAgent(defaultUserAgent, app.getVersion())
 
 /**
  * 诊断日志开关（**默认关**）。
