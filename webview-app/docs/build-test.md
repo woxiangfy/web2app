@@ -2,7 +2,7 @@
 
 > 自 `AGENTS.md` 拆出的构建 / 测试 / 目录结构 / FAQ 细节。
 > 编译期配置常量见 [tauri-config.md](tauri-config.md)；悬浮球真机探针见 [float-ball.md](float-ball.md)；
-> Android 构建准备、补丁脚本与补丁链契约见 [android.md](android.md)。
+> Android 构建准备、补丁脚本与补丁链契约见 [android/build-and-patch.md](android/build-and-patch.md)。
 
 ## 目录结构
 
@@ -74,7 +74,7 @@ webview-app/
     安装时自动检测并在缺失时静默安装；单文件绿色版不经过安装器，缺失时会弹原生提示 + 官方下载链接
     （`src/webview2_guard.rs`）
   - Visual Studio 生成工具（含「使用 C++ 的桌面开发」工作负载）
-- **Android**：JDK 17、Android SDK + NDK、已执行过 `cargo tauri android init` —— 版本策略与细节见 [android.md](android.md)
+- **Android**：JDK 17、Android SDK + NDK、已执行过 `cargo tauri android init` —— 版本策略与细节见 [android/build-and-patch.md](android/build-and-patch.md)
 
 ## Windows 构建
 
@@ -108,7 +108,8 @@ cargo tauri android build --target aarch64 --apk
 
 > 环境要求（SDK / NDK 版本策略）、`.github/scripts/` 共享补丁脚本清单与**补丁链固定顺序**
 > （insets → back → download → extras → schemes → fullscreen → permissions）、
-> 数据目录、包名与 `tauri.conf.json` 字段限制 —— 全文见 [android.md](android.md)。
+> 数据目录、包名与 `tauri.conf.json` 字段限制 —— 见 [android/build-and-patch.md](android/build-and-patch.md)
+> 与 [android/runtime.md](android/runtime.md)。
 
 ## 测试
 
@@ -155,12 +156,12 @@ Windows 侧另有代理与钩子的专属测试，`ci.yml` 的 Windows 作业也
 - **Android 上访问 http 本地代理被拦**：移动端已配置 `INTERNET` 权限并允许 localhost 明文，正常可用。
 - **Android 失败卡正文含 `JNI call error` / `android.permission.`**：Manifest 缺恒需权限（历史包缺
   `ACCESS_NETWORK_STATE` ⇒ hickory 读不到系统 DNS），**不是网络问题**，重建包即可；判读与修法见
-  [android.md](android.md)「2026-11-19 域名数组包启动即『解析目标地址失败』」。
+  [android/troubleshooting.md](android/troubleshooting.md)「2026-11-19 域名数组包启动即『解析目标地址失败』」。
 - **Android 打开后转圈十几秒 → 白屏 / 失败卡**：**不能直接断定是设备网络不通**。失败卡自带「现场诊断」，分层定位、
-  v1.62–v1.65 的启动期排障史与全部判读表见 [android.md](android.md)「启动问题排障史」。
-- **Android 端应用的数据存在哪 / 包名规则 / `tauri.conf.json` 字段限制**：见 [android.md](android.md)。
+  v1.62–v1.65 的启动期排障史与全部判读表见 [android/troubleshooting.md](android/troubleshooting.md)「启动问题排障史」。
+- **Android 端应用的数据存在哪 / 包名规则 / `tauri.conf.json` 字段限制**：见 [android/runtime.md](android/runtime.md)。
 - **换产品名 / 包名**：改 `Cargo.toml` 的 `package.name`（决定 exe / 进程名）、`tauri.conf.json` 的
-  `productName`（决定窗口标题 / 托盘提示）即可；Android 包名随打包配置 `app_name` 自动改写，见 [android.md](android.md)。
+  `productName`（决定窗口标题 / 托盘提示）即可；Android 包名随打包配置 `app_name` 自动改写，见 [android/runtime.md](android/runtime.md)。
 - **任务管理器里显示的是「WebView2 管理器 / WebView2 渲染器」而不是应用名？**：
   Web2App 的**主进程**已经以 `web2app.exe` 显示（由 `package.name` 决定），窗口标题/托盘提示也已经是
   `Web2App`。但 WebView2 内部会拉起「浏览器管理器 / 渲染器」**子进程**，它们的进程名被写死在微软 WebView2

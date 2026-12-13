@@ -1,18 +1,19 @@
-/// 加载层「模式标记」的静态契约（跨平台）。
-///
-/// 背景（2026-10-09 排查 Android 打包后「转圈十几秒 → 白屏」时定位的**第一条必然路径**，
-/// 与网络无关）：启动页由自定义协议提供（`splash://localhost/`，被 wry 改写成
-/// `http://splash.localhost/`），它必须让注入的加载层以 **splash** 语义运行 —— 模式由
-/// `window.__web2appLoadingMode` 决定，而该标记必须在 `OVERLAY_SCRIPT` **之前**注入
-/// （初始化脚本按注册顺序执行）。
-///
-/// 漏掉标记 / 顺序写反的代价：**编译期零警告、clippy 与 CI 全绿**，只在运行时变成
-/// 「启动页被当成目标页跑」⇒ 装上了 overlay 的空白文档硬上限（CAP_MS=15s；启动页 body 里
-/// 只有 `<script>`，`bodyEmpty()` 恒真）⇒ 一次正常但偏慢的启动（DNS/TXT 往返 + 代理起停
-/// 可能十几秒）被判「页面长时间为空白」。之所以能骗过所有人：`splash.html` 里内联的
-/// `__web2appLoadingMode = 'splash'` 在 `<body>` 里，被 document-start 注入抢先；
-/// 而 Electron 侧 preload 对内部页面整体跳过注入（只跑内联脚本），顺序恰好成立 ——
-/// 于是同一个缺陷只在 Tauri 壳上现形。
+//! 加载层「模式标记」的静态契约（跨平台）。
+//!
+//! 背景（2026-10-09 排查 Android 打包后「转圈十几秒 → 白屏」时定位的**第一条必然路径**，
+//! 与网络无关）：启动页由自定义协议提供（`splash://localhost/`，被 wry 改写成
+//! `http://splash.localhost/`），它必须让注入的加载层以 **splash** 语义运行 —— 模式由
+//! `window.__web2appLoadingMode` 决定，而该标记必须在 `OVERLAY_SCRIPT` **之前**注入
+//! （初始化脚本按注册顺序执行）。
+//!
+//! 漏掉标记 / 顺序写反的代价：**编译期零警告、clippy 与 CI 全绿**，只在运行时变成
+//! 「启动页被当成目标页跑」⇒ 装上了 overlay 的空白文档硬上限（CAP_MS=15s；启动页 body 里
+//! 只有 `<script>`，`bodyEmpty()` 恒真）⇒ 一次正常但偏慢的启动（DNS/TXT 往返 + 代理起停
+//! 可能十几秒）被判「页面长时间为空白」。之所以能骗过所有人：`splash.html` 里内联的
+//! `__web2appLoadingMode = 'splash'` 在 `<body>` 里，被 document-start 注入抢先；
+//! 而 Electron 侧 preload 对内部页面整体跳过注入（只跑内联脚本），顺序恰好成立 ——
+//! 于是同一个缺陷只在 Tauri 壳上现形。
+
 /// 被测真源：主窗口建窗处（`run()` 内的闭包）。
 const LIB_RS: &str = include_str!("../lib.rs");
 

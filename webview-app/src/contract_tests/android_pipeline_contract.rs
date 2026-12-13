@@ -1,14 +1,14 @@
-/// Android 打包流水线的「共享脚本」契约（2026-10-13）。
-///
-/// 背景：同一段逻辑曾在 `build-custom.yml` 与 `release.yml` 里**各存一份内联 python**
-/// （applicationId 派生 / strings.xml 应用名 / 状态栏 insets / APK 文件名），只靠人肉保持同步 ——
-/// 本仓库历史上同类分裂就漏过 EXTRA / ICON_URL。现四块全部抽进 `.github/scripts/` 下的共享脚本，
-/// 两个 workflow 只留一行调用；NDK 版本也从三处硬编码收敛为 `install-android-ndk.sh` 单一真源。
-/// 另有一处 P0：工程根解析的默认值曾写死成 `webview-app/gen/android`，而 CI 的 cwd 已是
-/// `webview-app` ⇒ `FileNotFoundError` ⇒ android job 在补丁步中断、后续构建/签名/上传全被跳过
-/// （job 是 `continue-on-error: true`，所以「APK 没产出」看不出根因）。
-///
-/// 这些守卫要拦的正是「内联实现又被抄回去」「两壳能力再次分叉」「工程根又被写死」。
+//! Android 打包流水线的「共享脚本」契约（2026-10-13）。
+//!
+//! 背景：同一段逻辑曾在 `build-custom.yml` 与 `release.yml` 里**各存一份内联 python**
+//! （applicationId 派生 / strings.xml 应用名 / 状态栏 insets / APK 文件名），只靠人肉保持同步 ——
+//! 本仓库历史上同类分裂就漏过 EXTRA / ICON_URL。现四块全部抽进 `.github/scripts/` 下的共享脚本，
+//! 两个 workflow 只留一行调用；NDK 版本也从三处硬编码收敛为 `install-android-ndk.sh` 单一真源。
+//! 另有一处 P0：工程根解析的默认值曾写死成 `webview-app/gen/android`，而 CI 的 cwd 已是
+//! `webview-app` ⇒ `FileNotFoundError` ⇒ android job 在补丁步中断、后续构建/签名/上传全被跳过
+//! （job 是 `continue-on-error: true`，所以「APK 没产出」看不出根因）。
+//!
+//! 这些守卫要拦的正是「内联实现又被抄回去」「两壳能力再次分叉」「工程根又被写死」。
 const BUILD_CUSTOM_YML: &str = include_str!("../../../.github/workflows/build-custom.yml");
 const RELEASE_YML: &str = include_str!("../../../.github/workflows/release.yml");
 const CI_YML: &str = include_str!("../../../.github/workflows/ci.yml");

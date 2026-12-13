@@ -3,8 +3,8 @@
 > `scripts/` 下的脚本均为**零第三方依赖**的 Node 脚本（Node ≥ 18）。其中 `init-env.mjs` 只在本地跑；
 > `pack-local.mjs` 与 `check-js-syntax.mjs` 同时被 CI 调用（`ci.yml` 的 config-contract /
 > `electron-ci.yml` 的 lint 作业），其余 CI 能力由 `.github/workflows/` 与 `.github/scripts/` 承担。
-> 本文是这三个入口脚本的权威说明；打包配置 JSON 契约的唯一文档是
-> [packaging-config.md](packaging-config.md)（pack-local 详见其 §7.2）。
+> 本文是这三个入口脚本的权威说明；打包配置 JSON 契约见
+> [packaging-config.md](packaging-config.md)（索引 + 6 分册，pack-local 详见其 §7.2）。
 
 ## init-env.mjs —— 环境初始化
 
@@ -71,8 +71,8 @@ node scripts/init-env.mjs --check         # 只检查工具链与当前状态，
 ⚠️ 它是 CI 解析器（`.github/scripts/parse-packaging-config.py`）的 **Node 复刻** ——
 Python 不是必然存在的依赖；两侧靠 `--parity` 逐项比对钉住等价。
 
-> 用法、目标矩阵、参数与配置字段语义的**唯一权威文档**见
-> [packaging-config.md](packaging-config.md) §7.2（及全文的字段契约），本文不重复维护。
+> 用法、目标矩阵、参数与配置字段语义以
+> [packaging-config.md](packaging-config.md)（索引 + 6 分册）为准，其中打包入口见 §7.2；本文不重复维护。
 
 ## check-js-syntax.mjs —— 注入脚本语法门禁（两壳共用）
 

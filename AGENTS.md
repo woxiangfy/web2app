@@ -98,8 +98,8 @@
 - **命名规范**：文档文件与目录统一**小写字母 + 中划线**（如 `docs/architecture-design.md`）；变更记录文件名为 `YYYY-MM-DD.md`（例外）。
 - **精简原则**：高密度、易读；发现过期或冗余信息主动清理（重复内容一律合并到单一真源）。
 - **体积红线（触发即拆分）**：单份 Markdown **不得超过 30KB 且总行数不得超过 500 行**；变更记录（`docs/changes/`、子项目 changelog）例外。
-- **拆分方式**：建立同名目录存放子文档，原文件降级为目录索引（`docs/pro-abc.md` 超限 → `docs/pro-abc/` + 索引）。
-- **存量超限盘点（2026-12-13，待拆分，台账见 `docs/architecture-todo.md` D-1）**：`docs/packaging-config.md` 64KB / 856 行、`docs/android-improvements.md` 44KB / 558 行、`webview-app/docs/android.md` 38KB / 311 行、`docs/electron-tabs-design.md` 32KB / 326 行。
+- **拆分方式**：建立同名目录存放子文档，原文件降级为目录索引（`docs/pro-abc.md` 超限 → `docs/pro-abc/` + 索引）。分册**沿用原章节编号、不重排**，索引给出「章节 → 分册」映射，如此历史 `§x.y` 引用仍然可定位。
+- **存量超限清账（2026-12-13）**：4 份超限文档已按上述方式拆分 —— `docs/packaging-config/`（6 分册）、`docs/android-improvements/`（3 分册）、`webview-app/docs/android/`（4 分册）、`docs/electron-tabs-design/`（2 分册）；拆后最大单册 23KB / 319 行。`electron-app/docs/changelog.md` 属变更记录，豁免。过程见 `docs/changes/2026-12-13.md`。
 
 ## 六、文档索引
 
@@ -110,11 +110,11 @@
 | Tauri 侧架构审查（2026-11-19） | `docs/architecture-review-2026-11-19.md` | 模块划分 / 依赖 / 复用 / 过度设计，重点 Android |
 | electron-app 架构与组织结构审查（2026-11-07） | `docs/electron-app-architecture-review-2026-11-07.md` | 模块边界 / 依赖 / 跨壳复用，含分级问题与优化批次 |
 | 本地脚本说明 | `docs/local-scripts.md` | `scripts/` 三个入口脚本的唯一说明 |
-| 打包配置 JSON 契约 | `docs/packaging-config.md` | 21 字段跨壳唯一权威（字段语义 / 校验 / 目标矩阵） |
-| Android 端优化清单 | `docs/android-improvements.md` | 唯一任务清单（含 §5 已定不做项） |
+| 打包配置 JSON 契约 | `docs/packaging-config.md` | **索引 + 6 分册**（字段语义 / 校验 / 目标矩阵 / 打包入口） |
+| Android 端优化清单 | `docs/android-improvements.md` | **索引 + 3 分册**，唯一任务清单（含 §5 已定不做项） |
 | Android 打包「冻结契约」 | `docs/android-packaging-freeze.md` | 三层模型 / 产品输入面白名单 / L2 用自身代码替代的迁移路线 |
 | 动态解析本机手动生成步骤 | `docs/txttest-verify-materials.md` | 密钥 → TXT 密文 → 打包 |
-| Electron 方案族 | `docs/electron-plan.md`、`docs/electron-analysis.md`、`docs/electron-tabs-design.md`、`docs/electron-tabs-test-steps.md`、`docs/electron-size-reduction.md` | 落地 M0–M7 / 分析 / 多页签设计 / 多页签真机 / 打包瘦身 |
+| Electron 方案族 | `docs/electron-plan.md`、`docs/electron-analysis.md`、`docs/electron-tabs-design.md`（索引 + 2 分册）、`docs/electron-tabs-test-steps.md`、`docs/electron-size-reduction.md` | 落地 M0–M7 / 分析 / 多页签设计 / 多页签真机 / 打包瘦身 |
 | 溯源稿 | `docs/config-fields-2026-09-22.md`、`docs/config-json-review-2026-09-22.md` | 配置字段总表、打包 JSON 评审（历史依据） |
 | 历史归档 | `docs/archive/` | 已失效方案与超期文档 |
 | 变更记录 | `docs/changes/` | 按日归档 `YYYY-MM-DD.md`，同日多条追加不覆盖 |

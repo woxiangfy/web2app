@@ -1,17 +1,18 @@
-/// 能力声明（capability）与跨文件字面量的静态契约测试。
-///
-/// 存在理由：这一类错误**全是静默失败** —— 编译期零警告、clippy 与 CI 全绿，
-/// 只有用户手动点下去才现形，而表象只有一句「点了没反应 / 窗口拖不动」：
-///
-/// * `capabilities/default.json` 少了 `core:event:allow-emit`
-///   ⇒ 主窗（远程页面）里自绘标题栏的「设置」按钮发不出事件；
-/// * `capabilities/settings-window.json` 少了 `core:window:allow-start-dragging`
-///   ⇒ 无边框设置窗**拖不动**，控制台里只有一条被拒的 `plugin:window|start_dragging`；
-/// * 事件名在 `lib.rs` 与 `src/titlebar.js` 两侧不逐字一致 ⇒ 同上。
-///
-/// 另外：`settings-window.json` 曾经**漏纳入版本控制**（新增文件忘了 `git add`）。
-/// 用 `include_str!` 读它，可以让「文件缺失」直接变成**编译失败**，
-/// 而不是让人克隆出来的仓库静默丢掉拖动能力。
+//! 能力声明（capability）与跨文件字面量的静态契约测试。
+//!
+//! 存在理由：这一类错误**全是静默失败** —— 编译期零警告、clippy 与 CI 全绿，
+//! 只有用户手动点下去才现形，而表象只有一句「点了没反应 / 窗口拖不动」：
+//!
+//! * `capabilities/default.json` 少了 `core:event:allow-emit`
+//!   ⇒ 主窗（远程页面）里自绘标题栏的「设置」按钮发不出事件；
+//! * `capabilities/settings-window.json` 少了 `core:window:allow-start-dragging`
+//!   ⇒ 无边框设置窗**拖不动**，控制台里只有一条被拒的 `plugin:window|start_dragging`；
+//! * 事件名在 `lib.rs` 与 `src/titlebar.js` 两侧不逐字一致 ⇒ 同上。
+//!
+//! 另外：`settings-window.json` 曾经**漏纳入版本控制**（新增文件忘了 `git add`）。
+//! 用 `include_str!` 读它，可以让「文件缺失」直接变成**编译失败**，
+//! 而不是让人克隆出来的仓库静默丢掉拖动能力。
+
 /// 本文件源码：事件监听那一段的字面量在这里。
 const LIB_RS: &str = include_str!("../lib.rs");
 /// 设置窗的创建处 —— 窗口标签的真源（`WebviewWindowBuilder::new(app, "…")`）。

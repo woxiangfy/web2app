@@ -75,9 +75,9 @@
 - 鉴权链路原理与凭据主机白名单：[docs/proxy-auth.md](docs/proxy-auth.md)
 - 设置窗口版式、6 个配置项与 `settings.json` 落点/原子写：[docs/settings-ui.md](docs/settings-ui.md)
 - 悬浮球（形态 / 单击 toggle / 拖动吸附 / 圆形命中 / 逐轮演进 / `--float-probe`）：[docs/float-ball.md](docs/float-ball.md)
-- Android（构建准备 / 补丁脚本与补丁链契约 / 底栏 / 启动排障史 / 数据目录）：[docs/android.md](docs/android.md)
+- Android（构建准备 / 补丁脚本与补丁链契约 / 底栏 / 启动排障史 / 数据目录）：[docs/android.md](docs/android.md)（索引 + 4 分册，见 `docs/android/`）
 - 8 条 CI workflow / 打包字段 / 动态解析与安全模型 / Android 签名：[docs/workflows.md](docs/workflows.md)
-- 打包配置 JSON 的 21 个字段契约（跨壳唯一权威）：`../docs/packaging-config.md`
+- 打包配置 JSON 的 21 个字段契约（跨壳唯一权威，索引 + 6 分册）：`../docs/packaging-config.md`
 
 ## 编译与运行
 
@@ -103,4 +103,4 @@ Windows / Android 的完整环境要求、Android 构建命令、测试分组计
 | [docs/settings-ui.md](docs/settings-ui.md) | 设置窗口版式与拖动/事件权限、6 个配置项、`settings.json` 落点与写入契约 |
 | [docs/float-ball.md](docs/float-ball.md) | 桌面悬浮球：功能行为、设置项、v1.67–v1.80 演进与真机取证、`--float-probe` |
 | [docs/workflows.md](docs/workflows.md) | 8 条 workflow 完整用法、打包字段说明、动态解析与安全模型、Android 签名 |
-| [docs/android.md](docs/android.md) | Android 构建准备、共享补丁脚本与补丁链契约、移动端底栏、启动排障史（v1.60–v1.65）、数据目录与包名 |
+| [docs/android.md](docs/android.md) | **索引**：Android 构建准备、共享补丁脚本与补丁链契约、移动端底栏、启动排障史（v1.60–v1.65）、数据目录与包名；正文在 `docs/android/` 4 分册 |

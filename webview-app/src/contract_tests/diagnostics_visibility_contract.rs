@@ -1,19 +1,19 @@
-/// 「用户屏幕上的技术信息由打包参数 `debug` 决定」的静态契约（跨平台 + 跨壳）。
-///
-/// 背景（2026-11-21）：`debug` 此前只关掉了**日志**（`startup.log` / stdout），屏幕上该显示的
-/// 技术细节照样显示 —— 失败卡上的 `地址 / readyState / HTTP / 资源数 / 整条 UA / 脚本错误`、
-/// 启动阶段进度、Android 可达性探测结论、`无法打开 http://127.0.0.1:PORT/…（ERR_…，-102）`。
-/// 对最终用户这些字既不能操作、又把内部实现（本地代理入口 / WebView 版本 / net error code）
-/// 暴露在屏幕上；而 debug=true 的排障包正需要它们。
-///
-/// 这些断言全部是**静态**的：编译期零警告、clippy 与 TS 检查全绿，只有真实启动失败时才看得出
-/// 「诊断又漏给用户了」—— 所以必须钉在源码上。
-///
-/// ⚠️ 被测真源（跨壳）：
-///   · `webview-app/src/loading.js`（两壳共用的加载层）
-///   · `webview-app/src/loading.rs`（Tauri 的注入拼装）
-///   · `webview-app/src/{lib.rs,tabs/window.rs}`（两处注入点）
-///   · `electron-app/src/main/{index.ts,nav-text.ts,navigate.ts}`（Electron 的注入与文案）
+//! 「用户屏幕上的技术信息由打包参数 `debug` 决定」的静态契约（跨平台 + 跨壳）。
+//!
+//! 背景（2026-11-21）：`debug` 此前只关掉了**日志**（`startup.log` / stdout），屏幕上该显示的
+//! 技术细节照样显示 —— 失败卡上的 `地址 / readyState / HTTP / 资源数 / 整条 UA / 脚本错误`、
+//! 启动阶段进度、Android 可达性探测结论、`无法打开 http://127.0.0.1:PORT/…（ERR_…，-102）`。
+//! 对最终用户这些字既不能操作、又把内部实现（本地代理入口 / WebView 版本 / net error code）
+//! 暴露在屏幕上；而 debug=true 的排障包正需要它们。
+//!
+//! 这些断言全部是**静态**的：编译期零警告、clippy 与 TS 检查全绿，只有真实启动失败时才看得出
+//! 「诊断又漏给用户了」—— 所以必须钉在源码上。
+//!
+//! ⚠️ 被测真源（跨壳）：
+//!   · `webview-app/src/loading.js`（两壳共用的加载层）
+//!   · `webview-app/src/loading.rs`（Tauri 的注入拼装）
+//!   · `webview-app/src/{lib.rs,tabs/window.rs}`（两处注入点）
+//!   · `electron-app/src/main/{index.ts,nav-text.ts,navigate.ts}`（Electron 的注入与文案）
 const LOADING_JS: &str = include_str!("../loading.js");
 const LOADING_RS: &str = include_str!("../loading.rs");
 const LIB_RS: &str = include_str!("../lib.rs");

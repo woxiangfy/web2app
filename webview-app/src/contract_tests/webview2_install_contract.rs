@@ -1,15 +1,16 @@
-/// 安装版 / 绿色版的 WebView2 兜底契约（2026-11-26）。
-///
-/// 背景：`webviewInstallMode` 是 Tauri 的**默认行为**（`downloadBootstrapper{silent:true}`），
-/// 配置里不写也生效 —— 于是「有没有做 WebView2 安装检查」在代码里完全看不出来：
-/// 有人为了瘦身补一行 `skip`、或将来默认值变更，都会静默丢掉安装器的兜底，
-/// 直到有人在没有运行时的机器上双击安装包才发现。
-///
-/// 这里把三件事钉死：
-/// ① 安装器显式声明 `embedBootstrapper`（引导器打进安装包，MSI 不再依赖 PowerShell 联网下载）；
-/// ② 绿色版的启动守卫必须挂在 `tauri::Builder::default()` **之前**（晚了 WebView 已经建失败）；
-/// ③ 守卫必须探到三处注册表位置 + wry 的固定运行时环境变量（少一处就会对「按用户安装」误报）。
-///
+//! 安装版 / 绿色版的 WebView2 兜底契约（2026-11-26）。
+//!
+//! 背景：`webviewInstallMode` 是 Tauri 的**默认行为**（`downloadBootstrapper{silent:true}`），
+//! 配置里不写也生效 —— 于是「有没有做 WebView2 安装检查」在代码里完全看不出来：
+//! 有人为了瘦身补一行 `skip`、或将来默认值变更，都会静默丢掉安装器的兜底，
+//! 直到有人在没有运行时的机器上双击安装包才发现。
+//!
+//! 这里把三件事钉死：
+//! ① 安装器显式声明 `embedBootstrapper`（引导器打进安装包，MSI 不再依赖 PowerShell 联网下载）；
+//! ② 绿色版的启动守卫必须挂在 `tauri::Builder::default()` **之前**（晚了 WebView 已经建失败）；
+//! ③ 守卫必须探到三处注册表位置 + wry 的固定运行时环境变量（少一处就会对「按用户安装」误报）。
+//!
+
 /// 被测真源：`tauri.conf.json` / `src/lib.rs` / `src/webview2_guard.rs`。
 const TAURI_CONF: &str = include_str!("../../tauri.conf.json");
 const LIB_RS: &str = include_str!("../lib.rs");

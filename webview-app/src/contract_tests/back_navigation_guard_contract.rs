@@ -1,13 +1,14 @@
-/// 「没有可退的真实页面时不触发后退，内置 splash 页不允许成为落点」的静态契约（跨平台）。
-///
-/// 背景：应用启动时主窗先加载内置 splash 启动页（`splash://localhost/`，wry 改写为
-/// `http://splash.localhost/`），随后再导航到目标网址 —— splash 因此成为历史里的上一条。
-/// 裸 `history.back()` / `WebView.goBack()` 在首个目标页就会退回到内置页。规则要求：
-///   · 电脑端（Tauri / Electron）：无真实上一页时不触发后退，并置灰标题栏按钮；
-///   · 移动端（Android）：系统返回键同样不得回到内置页，无真实历史时按系统默认结束页面。
-///
-/// 本模块把三处实现（注入脚本 titlebar.js、Rust history_nav 守卫脚本、Android CI 补丁）
-/// 与其接线（两个 workflow）一并钉死。
+//! 「没有可退的真实页面时不触发后退，内置 splash 页不允许成为落点」的静态契约（跨平台）。
+//!
+//! 背景：应用启动时主窗先加载内置 splash 启动页（`splash://localhost/`，wry 改写为
+//! `http://splash.localhost/`），随后再导航到目标网址 —— splash 因此成为历史里的上一条。
+//! 裸 `history.back()` / `WebView.goBack()` 在首个目标页就会退回到内置页。规则要求：
+//!   · 电脑端（Tauri / Electron）：无真实上一页时不触发后退，并置灰标题栏按钮；
+//!   · 移动端（Android）：系统返回键同样不得回到内置页，无真实历史时按系统默认结束页面。
+//!
+//! 本模块把三处实现（注入脚本 titlebar.js、Rust history_nav 守卫脚本、Android CI 补丁）
+//! 与其接线（两个 workflow）一并钉死。
+
 /// 自绘标题栏注入脚本（两个壳单一真源）。
 const TITLEBAR_JS: &str = include_str!("../titlebar.js");
 /// history_nav 命令实现（守卫脚本常量与调用点）。

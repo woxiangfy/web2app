@@ -1,3 +1,17 @@
+//! 设置项的「业务逻辑 + 设置窗生命周期」层（跨平台；桌面建窗，Android 只做持久化）。
+//!
+//! 三块职责：
+//!   1. **快捷键**：`Hotkey` ↔ 系统 `Shortcut` 映射、可注册性判据（`hotkey_problem`，与 Electron
+//!      主进程同一套判据）、设置窗自身的 `Ctrl+,`；
+//!   2. **设置窗**：内嵌页协议 `handle_settings`（`dist/settings.html`）、建窗 / 开关 / 关闭命令；
+//!      远程页面调不了应用命令（Tauri 2 的 ACL 约束），只能发核心事件由 `lib.rs` 转发；
+//!   3. **读写**：`load_settings` / `persist_settings`，以及 `save_settings` 的**顺序契约**
+//!      —— 校验 → 先落盘 → 副作用（快捷键 / 托盘 / 球）→ 最后写内存态；副作用失败用
+//!      `restore_persisted` 把磁盘退回旧值（`docs/architecture-todo.md` P-R4）。
+//!
+//! 数据模型在 [`crate::model`]（`Settings` / `Hotkey`，本模块 `pub use` 保留旧路径），
+//! 磁盘读写细节在 [`crate::store`]。
+
 #[cfg(desktop)]
 use std::str::FromStr;
 use std::sync::Mutex;

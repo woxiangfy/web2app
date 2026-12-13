@@ -1,23 +1,23 @@
-/// 打包配置字段表（`scripts/packaging-fields.json`）的**数据驱动**契约守卫
-/// （架构审查 2026-10-25 P1-b / 2026-09-29 遗留 P2-1）。
-///
-/// 存在理由：21 字段的字段表此前在 5+ 处各有一份副本（Python 解析器 `DEFAULTS` /
-/// Node 复刻 `DEFAULTS` + `BOOL_KEYS` / electron `config.ts` / 两份 `config.example.json`
-/// / docs），每加一个字段要改 6 处、还要新写一条逐字段手写守卫 —— 漏改任何一处的表现
-/// 都是「配置里写了却静默不生效」。现在**机器可读唯一真源**是 `scripts/packaging-fields.json`
-///（name / kind / default / 需出现的真源），两个解析器从它加载 `DEFAULTS` / `BOOL_KEYS`，
-/// 本模块按这张表**遍历**断言每个字段在其声明的真源里都存在 —— 加字段只改字段表 +
-/// 各真源实现，守卫自动覆盖，不再新增手写断言。
-///
-/// 覆盖（只管「存在性」；语义断言留在 mobile_bar_contract.rs 等各领域模块）：
-///   · 字段表自身形态：name 唯一、kind 合法、default 类型与 kind 一致、sources 标记合法；
-///   · Python / Node 两个解析器确实从字段表加载 DEFAULTS / BOOL_KEYS（否则表形同虚设）；
-///   · 每个字段在其 `sources` 声明的每个真源里都出现（各真源按各自形态找：JSON 文件看
-///     `"字段名"` 字段串，electron config.ts 看 `字段名:` / `'字段名'`）；
-///   · 两份 config.example.json 的键集与字段表声明**双向一致**（多键 / 少键都红）。
-///
-/// ⚠️ `electron-app/src/main/config.ts` 与两份 `config.example.json` 都在禁改清单里，
-///    这里只做静态存在性钉住 —— 它们漂移时由本守卫红，而不是被顺手改掉。
+//! 打包配置字段表（`scripts/packaging-fields.json`）的**数据驱动**契约守卫
+//! （架构审查 2026-10-25 P1-b / 2026-09-29 遗留 P2-1）。
+//!
+//! 存在理由：21 字段的字段表此前在 5+ 处各有一份副本（Python 解析器 `DEFAULTS` /
+//! Node 复刻 `DEFAULTS` + `BOOL_KEYS` / electron `config.ts` / 两份 `config.example.json`
+//! / docs），每加一个字段要改 6 处、还要新写一条逐字段手写守卫 —— 漏改任何一处的表现
+//! 都是「配置里写了却静默不生效」。现在**机器可读唯一真源**是 `scripts/packaging-fields.json`
+//!（name / kind / default / 需出现的真源），两个解析器从它加载 `DEFAULTS` / `BOOL_KEYS`，
+//! 本模块按这张表**遍历**断言每个字段在其声明的真源里都存在 —— 加字段只改字段表 +
+//! 各真源实现，守卫自动覆盖，不再新增手写断言。
+//!
+//! 覆盖（只管「存在性」；语义断言留在 mobile_bar_contract.rs 等各领域模块）：
+//!   · 字段表自身形态：name 唯一、kind 合法、default 类型与 kind 一致、sources 标记合法；
+//!   · Python / Node 两个解析器确实从字段表加载 DEFAULTS / BOOL_KEYS（否则表形同虚设）；
+//!   · 每个字段在其 `sources` 声明的每个真源里都出现（各真源按各自形态找：JSON 文件看
+//!     `"字段名"` 字段串，electron config.ts 看 `字段名:` / `'字段名'`）；
+//!   · 两份 config.example.json 的键集与字段表声明**双向一致**（多键 / 少键都红）。
+//!
+//! ⚠️ `electron-app/src/main/config.ts` 与两份 `config.example.json` 都在禁改清单里，
+//!    这里只做静态存在性钉住 —— 它们漂移时由本守卫红，而不是被顺手改掉。
 const FIELDS_JSON: &str = include_str!("../../../scripts/packaging-fields.json");
 const PARSER_PY: &str = include_str!("../../../.github/scripts/parse-packaging-config.py");
 const PARSER_MJS: &str = include_str!("../../../scripts/packlib/constants.mjs");

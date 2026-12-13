@@ -1,16 +1,16 @@
-/// 桌面悬浮球（仅 Windows）的静态契约（**v1.81：Win32 分层窗口 + 位图 alpha 根治毛刺**）。
-///
-/// 与多页签同一类「全是静默失败」的问题域：
-///   · 球面若退回浏览器 CSS 画圆（border-radius / filter / transform）⇒ 边缘毛刺复发，
-///     而编译 / 单测 / CI 全绿（v1.77b–v1.80 四轮真机证伪，失败链存档见 `floatwin.rs`）；
-///   · 命中若退回 `WM_NCHITTEST` 子类化 / 窗口区域 / 命中圆 ⇒ 圆外点击被误收、区域 1bit
-///     硬掩码切掉超采样软边；
-///   · 球页 → Rust 事件链（令牌 / 8 事件 / floaticon 协议）若复活 ⇒ 无谓的 IPC 攻击面回来，
-///     而原生 WndProc 里根本没有对应的监听。
-/// 这里用源码断言把这些前提钉死。
-///
-/// ⚠️ `floaticon.html` 的页面侧断言**移交 Electron 契约**（`electron-app/test/float-contract.test.ts`）：
-///    v1.81 起该文件是 **Electron 专属**（Tauri 侧既不加载也不注入它）。
+//! 桌面悬浮球（仅 Windows）的静态契约（**v1.81：Win32 分层窗口 + 位图 alpha 根治毛刺**）。
+//!
+//! 与多页签同一类「全是静默失败」的问题域：
+//!   · 球面若退回浏览器 CSS 画圆（border-radius / filter / transform）⇒ 边缘毛刺复发，
+//!     而编译 / 单测 / CI 全绿（v1.77b–v1.80 四轮真机证伪，失败链存档见 `floatwin.rs`）；
+//!   · 命中若退回 `WM_NCHITTEST` 子类化 / 窗口区域 / 命中圆 ⇒ 圆外点击被误收、区域 1bit
+//!     硬掩码切掉超采样软边；
+//!   · 球页 → Rust 事件链（令牌 / 8 事件 / floaticon 协议）若复活 ⇒ 无谓的 IPC 攻击面回来，
+//!     而原生 WndProc 里根本没有对应的监听。
+//! 这里用源码断言把这些前提钉死。
+//!
+//! ⚠️ `floaticon.html` 的页面侧断言**移交 Electron 契约**（`electron-app/test/float-contract.test.ts`）：
+//!    v1.81 起该文件是 **Electron 专属**（Tauri 侧既不加载也不注入它）。
 const FLOAT_RS: &str = concat!(
     include_str!("../floatwin.rs"),
     include_str!("../floatwin/events.rs"),
