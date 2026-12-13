@@ -38,7 +38,7 @@ webview-app/
 │   ├── floatprobe.rs       # 悬浮球真机合成指针 harness（--float-probe，仅 Windows）
 │   ├── splash.html         # 启动页（内联 titlebar.js，解决首文档无初始化脚本）
 │   ├── shell.html          # 多页签外壳（标签栏）
-│   ├── floaticon.html      # 悬浮球页面（⚠️ v1.81 起 **Electron 专属**：Tauri 球已原生化不加载页面，见 ../AGENTS.md §3.4.1）
+│   ├── floaticon.html      # 悬浮球页面（⚠️ v1.81 起 **Electron 专属**：Tauri 球已原生化不加载页面，见 ../AGENTS.md §4.4 第 1 条）
 │   ├── titlebar.js         # 自绘标题栏注入脚本（Windows）
 │   ├── mobilebar.rs        # 移动多页签 + 底栏装配（纯状态机 / 事件入口 / 导航判定；`#[cfg(any(mobile, test))]`）；单测外置到 mobilebar/tests.rs（`#[path]` 挂载，2026-11-19 P-R5）
 │   ├── mobilebar/          # 移动端底栏注入脚本（6 个 js 分片由 lib.rs 按序拼成同一 IIFE；仅移动端）+ tests.rs（mobilebar.rs 的单测）

@@ -9,7 +9,7 @@
  *   3. 页签标题 `trim()` + 空标题不覆盖（`tab_title.js` ↔ `tabs.ts::setTabTitle`）
  *   4. 系统占用快捷键表（`settings.html::HK_RESERVED` ↔ `hotkey.ts::RESERVED_HOTKEYS`）
  *
- * 这些是「行为契约对齐、实现不同」的跨壳共用项（见根 AGENTS.md §3.4.1），两侧都改才该变红。
+ * 这些是「行为契约对齐、实现不同」的跨壳共用项（见根 AGENTS.md §4.4 第 1 条），两侧都改才该变红。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'

@@ -708,7 +708,7 @@ node scripts/pack-local.mjs --parity
 - `icon_url` 非空时会下载 PNG 并应用：Electron 侧**同时**覆盖 `webview-app/icons/icon.png`
   （托盘图标走 `extraResources`，只设 `-c.win.icon` 对托盘无效），Tauri 侧跑 `cargo tauri icon`
   重新生成整套图标。要**刻意**跳过用 `--no-icon`（逃逸口，不是默认路径）。
-- 输出目录：本地打包的**交付产物一律落到仓库根 `tests/` 下** —— 那是根 `AGENTS.md` §3.2 约定的本地测试
+- 输出目录：本地打包的**交付产物一律落到仓库根 `tests/` 下** —— 那是根 `AGENTS.md` §4.3 约定的本地测试
   产物目录，根 `.gitignore` 已**逐条锚定**忽略 `/tests/pack/`、`/tests/json/`（⚠️ **不是** `/tests/` 整目录，
   往 `tests/` 下写其它一次性文件不会被自动忽略），**不会进版本库**；CI 不受影响（工作区一次性，
   仍走各自默认路径）。两壳默认**分子目录**（绿色版都叫 `<app_name>.exe`，混放会互相覆盖）：

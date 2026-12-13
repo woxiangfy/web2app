@@ -15,7 +15,7 @@ name: CI（Electron）
 #        手动 CI 本来就只在人想看的时候跑，再给它加开关只会让那一半永远绿不了。
 #     两者共用同一个共享解析器与同一份脚本，不重复实现。
 #
-# ⚠️ 三个只在 CI 上才现形的坑（都写进注释，改前先读）：
+# ⚠️ 四个只在 CI 上才现形的坑（都写进注释，改前先读）：
 #   1. **镜像**：`electron-app/.npmrc` 把 registry 指向 npmmirror —— 那是为本机（国内网络）
 #      准备的，GitHub 托管 runner 直连官方源更快，走镜像反而可能超时。
 #      故 install 一律显式带 `--registry=https://registry.npmjs.org` 覆盖它。
@@ -30,6 +30,13 @@ name: CI（Electron）
 #   3. **pnpm 版本**：`electron-app/pnpm-workspace.yaml` 用了 `allowBuilds`（pnpm 11+ 键名）
 #      与 `nodeLinker: hoisted`。版本不对会报 `ERR_PNPM_IGNORED_BUILDS` 或符号链接失败，
 #      故固定 v12（与 `electron-build-custom.yml` 一致）。
+#   4. **PowerShell 会拆「短选项 + 点号」的参数**：windows runner 的默认 shell 是 pwsh，
+#      `-c.extraMetadata.distribution=nsis` 会被拆成 `-c` 与 `.extraMetadata.distribution=nsis`
+#      两个参数 ⇒ electron-builder 把后者当 config 文件路径去读，报
+#      `ENOENT: ... open 'electron-app\.extraMetadata.distribution=nsis'`，报错完全不指向参数。
+#      故凡带 `-c.xxx=yyy` 的命令一律显式 `shell: bash`（`electron-build-custom.yml` 同因）；
+#      长选项 `--config.xxx=yyy` 或整段加引号才不会被拆。
+#      该规则由 `.github/scripts/check-workflows.py` 静态守卫（pwsh 步骤里出现即红灯）。
 #
 # Node 版本取 22：①与 `electron-build-custom.yml` 一致；②`pnpm run unit` 直接
 #   `node --test "test/**/*.test.ts"`（不带编译步骤），依赖 Node 的类型剥离。
@@ -175,6 +182,11 @@ jobs:
         run: pnpm run smoke
 
       - name: 出包（zip + portable 绿色版，NSIS 安装版）
+        # ⚠️ 必须 `shell: bash`：默认 shell 是 pwsh，它会把 `-c.extraMetadata.distribution=nsis`
+        #    拆成 `-c` + `.extraMetadata.distribution=nsis`（electron-builder 把后者当 config
+        #    文件读 ⇒ `ENOENT: open '...\.extraMetadata.distribution=nsis'`）。
+        #    见文件头「只在 CI 上才现形的坑」第 4 条，`check-workflows.py` 有对应静态守卫。
+        shell: bash
         # `dist` = sidecar → build → stage → prune → electron-builder --win zip portable。
         # ⚠️ `stage` 会校验三个布尔字段的真 bool 类型 —— 配置写错在这里失败，而不是等用户双击。
         #

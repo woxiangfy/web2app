@@ -14,11 +14,18 @@
 
 本脚本把这三类都变成「提交前就能跑出结果」的检查。挂进 `ci.yml` 的 config-contract 作业。
 
-另有两条**GitHub 自己不报错**的结构性错误（2026-11-21 补，`--selftest` 13 条反向对照）：
+另有两条**GitHub 自己不报错**的结构性错误（2026-11-21 补，`--selftest` 反向对照 22 条）：
 
 4. `needs:` 指向不存在的作业 id ⇒ 依赖它的作业一直 pending 到超时 / 直接跳过，看起来像「排队卡住」；
 5. 引用未声明的 `inputs.<name>` ⇒ 表达式恒为空，带它的 `if:` 让作业**静默跳过**
    （删掉一个 `workflow_dispatch` 输入却忘了清理 `if:` 就是这个症状）。
+
+另有一条**只在 Windows runner 上炸**的坑（2026-12-05 补）：
+
+6. pwsh 步骤里的 `-c.extraMetadata.distribution=nsis` 会被 PowerShell 拆成 `-c` 与
+   `.extraMetadata.distribution=nsis` 两个参数 ⇒ electron-builder 把后者当 config 文件读，
+   报 `ENOENT: ... open '...\.extraMetadata.distribution=nsis'`。本地 bash/cmd 复现不出来，
+   只有在 `runs-on: windows-*` 的默认 shell（pwsh）下才现形。
 
 用法：
     python3 .github/scripts/check-workflows.py             # 真检查
@@ -286,6 +293,54 @@ def check_input_refs(rel: str, text: str, doc: dict, errors: list[str]) -> int:
     return hits
 
 
+# 「短选项 + 点号」的参数（如 `-c.extraMetadata.distribution=nsis`）：pwsh 会在点号处拆开。
+# `--` 长选项不受影响（被负向后视排除）；被引号包住的也不会拆（同样排除）。
+PW_DOTTED_SHORT = re.compile(r"""(?<![\w"'.\-])-[A-Za-z][\w-]*\.[\w.\-]*""")
+
+
+def _runs_on_text(job: dict) -> str:
+    runs = job.get("runs-on")
+    if isinstance(runs, list):
+        return " ".join(str(x) for x in runs).lower()
+    return str(runs or "").lower()
+
+
+def powershell_effective(step: dict, job: dict) -> bool:
+    """该步骤实际是否由 PowerShell 执行。
+
+    `shell:` 显式给出时以它为准（`pwsh` / `pwsh -Command ...` / `powershell`）；
+    否则看 runner 默认 —— windows 用 pwsh，其余用 bash（与 GitHub 的默认值一致）。
+    """
+    shell = step.get("shell")
+    if shell is not None:
+        return str(shell).strip().lower().startswith(("pwsh", "powershell"))
+    return "windows" in _runs_on_text(job)
+
+
+def check_powershell_dotted_args(label: str, run: str, errors: list[str]) -> int:
+    """pwsh 步骤里不得出现 `-c.xxx=yyy` 这类「短选项 + 点号」参数。
+
+    PowerShell 会把 `-c.extraMetadata.distribution=nsis` 拆成 `-c` 与
+    `.extraMetadata.distribution=nsis` 两个参数。electron-builder 的 `-c` 是 config 路径，
+    于是它去读 `.extraMetadata.distribution=nsis` 这个文件，报
+    `ENOENT: ... open '...\\.extraMetadata.distribution=nsis'` —— 报错完全不指向参数本身，
+    而且本地 bash / cmd 下复现不出来（2026-12-05 CI 红灯即此因）。
+
+    判据只看**未被引号包住**的 token；整行注释跳过。
+    """
+    hits = 0
+    for lineno, line in enumerate(run.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in PW_DOTTED_SHORT.finditer(line):
+            hits += 1
+            errors.append(
+                f"{label}: `{m.group(0)}` 在 PowerShell 里会被拆成两个参数（run 内第 {lineno} 行）"
+                " —— 改用长选项 `--config.xxx=yyy` 或给该步骤加 `shell: bash`"
+            )
+    return hits
+
+
 def main() -> int:
     errors: list[str] = []
     checked = 0
@@ -311,6 +366,8 @@ def main() -> int:
                 label = f"{rel}::{job_name}::{step.get('name', '?')}"
                 check_python_heredocs(label, run, errors)
                 check_python_dash_c(label, run, errors)
+                if powershell_effective(step, job):
+                    check_powershell_dotted_args(label, run, errors)
                 if step.get("shell") == "bash":
                     check_bash_syntax(label, run, errors)
 
@@ -345,10 +402,10 @@ def main() -> int:
 
 
 def selftest() -> int:
-    """反向对照：确认上面两条「GitHub 不会报错」的检查真能抓到问题。
+    """反向对照：确认上面几条「GitHub 不会报错」的检查真能抓到问题。
 
-    ⚠️ 没有这一步，`needs` / `inputs` 检查本身写错（正则失误、取错 `on` 段）时会静默全绿，
-    而它守的恰恰是「静默跳过」这一类故障 —— 不能自己也是静默的。
+    ⚠️ 没有这一步，`needs` / `inputs` / pwsh 拆参数检查本身写错（正则失误、取错 `on` 段）
+    时会静默全绿，而它守的恰恰是「静默跳过 / 只在 CI 上炸」这一类故障 —— 不能自己也是静默的。
     """
     cases: list[tuple[str, bool]] = []
 
@@ -384,6 +441,31 @@ def selftest() -> int:
     quoted = yaml.safe_load('"on":\n  workflow_dispatch:\n    inputs:\n      x:\n        type: string\njobs: {}\n')
     cases.append(("引号写法 on: 同样能取到 inputs", declared_inputs(quoted) == {"x"}))
     cases.append(("没有 on 段时返回空集", declared_inputs({"jobs": {}}) == set()))
+
+    # pwsh 拆参数：windows runner 的默认 shell / 显式 pwsh 才会触发，bash 步骤不报
+    win_job = {"runs-on": "windows-latest"}
+    linux_job = {"runs-on": "ubuntu-latest"}
+    cases.append(("windows runner 默认 shell 视为 pwsh",
+                  powershell_effective({"run": "x"}, win_job) is True))
+    cases.append(("显式 shell: bash 覆盖 windows 默认值",
+                  powershell_effective({"run": "x", "shell": "bash"}, win_job) is False))
+    cases.append(("ubuntu runner 默认 shell 不是 pwsh",
+                  powershell_effective({"run": "x"}, linux_job) is False))
+    cases.append(("显式 shell: pwsh 在任意 runner 都算 pwsh",
+                  powershell_effective({"run": "x", "shell": "pwsh"}, linux_job) is True))
+
+    def dotted(run: str, want_errors: int) -> None:
+        errs: list[str] = []
+        check_powershell_dotted_args("t.yml", run, errs)
+        cases.append((f"pwsh 拆参数检查应报 {want_errors} 条（实际 {len(errs)}）",
+                      len(errs) == want_errors))
+
+    dotted("pnpm exec electron-builder --win nsis -c.extraMetadata.distribution=nsis", 1)
+    dotted("pnpm exec electron-builder --win zip -c.win.icon=x -c.extraMetadata.version=1.0.0", 2)
+    # 长选项 / 整段加引号 / 整行注释都不算（PowerShell 不会拆）
+    dotted("pnpm exec electron-builder --win nsis --config.extraMetadata.distribution=nsis", 0)
+    dotted('pnpm exec electron-builder --win nsis "-c.extraMetadata.distribution=nsis"', 0)
+    dotted("  # -c.extraMetadata.distribution=nsis", 0)
 
     bad = [name for name, ok in cases if not ok]
     if bad:

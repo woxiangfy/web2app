@@ -34,6 +34,8 @@ Run workflow；`cleanup-runs.yml` 每日定时删除 3 天前的运行记录与�
   否则规则写错也会假绿）、
   校验全仓库 workflow YAML 与 `.github/scripts/*.sh` 语法 + **`needs:` 与 `inputs.*` 引用**
   （`check-workflows.py`：作业 id 写错、或引用了未声明的 input ⇒ 作业会静默跳过，GitHub 自己不报错）、
+  **pwsh 步骤里的「短选项 + 点号」参数**（`-c.extraMetadata.distribution=nsis` 会被 PowerShell 拆成两个参数，
+  2026-12-05 的 Electron CI 红灯即此因；长选项 / 加引号 / 注释不误报）、
   **注入 / 内联脚本语法门禁**（`scripts/check-js-syntax.mjs`，见下）、
   逐个校验两份 `config.example.json` 与 `scripts/pack-local.mjs`
   的 `--parity`（Node 复刻与 Python 解析器的 55 组用例必须逐条一致，本机实跑 55/55）。详见

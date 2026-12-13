@@ -2,7 +2,7 @@
 
 > 本文是 webview-app「桌面悬浮图标（悬浮球）」的唯一详细记录：功能行为、设置项、v1.67–v1.81 演进与真机取证。
 > 概览见 [../AGENTS.md](../AGENTS.md)「功能特性」表对应行；⚠️ v1.81 起 Tauri 球是 **Win32 分层窗口**（无球页），
-> 共享页 `src/floaticon.html` 转为 **Electron 专属**（例外登记见根 `AGENTS.md` §3.4.1），
+> 共享页 `src/floaticon.html` 转为 **Electron 专属**（例外登记见根 `AGENTS.md` §4.4 第 1 条），
 > Electron 壳同源实现见 [../../electron-app/docs/float-ball.md](../../electron-app/docs/float-ball.md)。
 
 ## 功能行为与演进（v1.67–v1.81）

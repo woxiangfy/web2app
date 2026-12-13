@@ -170,6 +170,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 
 | 日期 | 摘要 |
 |---|---|
+| 2026-12-05 | **CI 出包 NSIS 步骤红灯（pwsh 拆参数）**：windows runner 默认 shell 是 pwsh，`-c.extraMetadata.distribution=nsis` 被拆成 `-c` + `.extraMetadata.distribution=nsis`，electron-builder 把后者当 config 文件读 ⇒ `ENOENT`。修法：`electron-ci.yml` 出包步骤加 `shell: bash`（与 `electron-build-custom.yml` 一致）；`check-workflows.py` 新增静态守卫（`--selftest` 13 → 22 条）。全文见根 `docs/changes/2026-12-05.md` |
 | 2026-11-19 | **D3 执行：float-layout 导出面 `@internal` 注释级瘦身**：仅测试直接消费的 `decideEdge` / `clampFreeInside` / `rectAt` 标 `@internal`（生产经 `planDrop` / `planPeekCollapse` 组合消费），`float-contract` 新增静态守卫 1 条（本函数 JSDoc 块内判定；500 字符回看假绿已修）。unit **234/234**、typecheck / build ✅；纯注释零行为变化。全文见根 `docs/changes/2026-11-19.md` |
 | 2026-11-18 | **架构全面复查（第二轮）+ 两处小修**：依赖图 0 环、11-07 审查全部闭环、过度设计面很轻；修 `sidecar-ship.ts` 重复的「平台→可执行名」规则（改 re-export `sidecar.ts::sidecarExeName`）、`settings-controller.ts` 副作用注入化使回滚矩阵可单测（新增 9 条）。unit **233/233**、probe 三轮 m3 全绿（第 18 节时序项本机间歇抖动）。待决策 3 项见根 `docs/changes/2026-11-18.md` |
 | 2026-11-18 | **Electron 自研「网页登录账号密码保存 + 自动填充」**（Chromium content 层无 Chrome 密码管理器 ⇒ 只能自研；`credentials-logic.ts` / `credentials.ts`（safeStorage 异步加密）/ `w2a:pwd-*` IPC / 两 preload 逐字一致的 `installPasswordManager`，提交暂存 60s、确认登录成功才落盘）；同日复审再修 4 处（SPA 同文档登录不落盘等，探针 18i/18j）。unit **215**、单窗探针 **178**、页签 **69**（P13）。全文见根 `docs/changes/2026-11-18.md` |

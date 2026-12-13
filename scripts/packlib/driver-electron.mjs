@@ -121,7 +121,7 @@ export async function doElectron(args, merged, env, name, rr) {
   await resolveBuilderBinariesMirror(env, dry)
 
   // 输出目录：本地打包默认落到**仓库根的 `tests/pack/electron/`**（与 Tauri 的 tests/pack/tauri/
-  // 平级分子目录：两壳绿色版都叫 <name>.exe，混放互相覆盖）。根 `AGENTS.md` §3.2 约定 tests/ 只装
+  // 平级分子目录：两壳绿色版都叫 <name>.exe，混放互相覆盖）。根 `AGENTS.md` §4.3 约定 tests/ 只装
   // 本地测试过程的临时/中间产物，根 `.gitignore` 的 `/tests/` 整目录忽略 ⇒ 150MB 量级、上千文件的
   // win-unpacked/ 树**不会进 git、不污染版本库**。这与 CI 不冲突：CI 工作区一次性，
   // electron-builder.yml 的 directories.output=release 只在 CI / 直接跑 pnpm dist 时生效；本地一律用

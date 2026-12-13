@@ -5,11 +5,11 @@
 > `https://user:pass@host` 形式的 Basic 鉴权由**本地反向代理**给每个请求（含 WebSocket）注入凭据。
 >
 > 仓库级规则、目录地图与文档索引见根 `AGENTS.md`。Windows 免安装绿色版由另一个壳
-> `electron-app/`（Electron + TS）交付，两者共用同一份注入脚本（清单与例外见根 `AGENTS.md` §3.4.1）与 `config.json` 契约。
+> `electron-app/`（Electron + TS）交付，两者共用同一份注入脚本（清单与例外见根 `AGENTS.md` §4.4 第 1 条）与 `config.json` 契约。
 
 ## 硬约束速览（不知道就会踩坑）
 
-1. **单一真源**：分三类（详见 `../AGENTS.md` §3.4.1）——
+1. **单一真源**：分三类（详见 `../AGENTS.md` §4.4 第 1 条）——
    **真共用**（Electron 打包时从本工程复制）：`src/{titlebar.js,loading.js,shell.html,splash.html}`、`dist/settings.html`、
    `icons/*`；**行为对齐但实现不同**：Ctrl+W 关页签（`tab_keys.js` vs Electron `before-input-event`）、页签标题回传（`tab_title.js`）；
    **单壳专属**：`tab_title.js` / `tab_keys.js` / `tab_doc_ready.js` / `dnd_polyfill.js`（WebView2/Tauri 注入，Electron 不消费）、
