@@ -14,8 +14,8 @@
 | M0 / M1 脚手架 + 窗口 + 注入 + 探针 | ✅ | 无边框窗 + 注入脚本 + 探针骨架（39 → 150 条） |
 | M2 sidecar（本地代理 + 加密解析） | ✅ | 复用 Rust `proxy.rs` / `resolve.rs`，零重写 → [probe-sidecar.md](docs/probe-sidecar.md) |
 | M3 托盘 / 快捷键 / 设置窗 / 窗口几何 / 悬浮球 | ✅ | 与 Tauri 版文件级互通 → [settings-runtime.md](docs/settings-runtime.md) |
-| M4 页面行为（下载接管 / 右键菜单 / F12） | ✅ | `src/main/page-behavior.ts`；F12 由 `devtoolsEnabled()` = `!isPackaged \|\| debug` 控制 |
-| M5 多页签 | ✅ | `tabs_enabled=true`；选型见 `../docs/electron-tabs-design.md`、真机验收见 `../docs/electron-tabs-test-steps.md`（V1–V4 已关闭） |
+| M4 页面行为（下载接管 / 右键菜单 / F12 / F5 刷新 / Ctrl+滚轮缩放） | ✅ | `src/main/page-behavior.ts`；F12 由 `devtoolsEnabled()` = `!isPackaged \|\| debug` 控制；F5 / 缩放对齐 Tauri 侧行为（单窗口 / 页签内容 / 标签栏焦点三处挂载） |
+| M5 多页签 | ✅ | `tabs_enabled=true`；选型见 `../docs/electron-tabs-design.md`、真机验收见 `../docs/electron-tabs-test-steps.md`（V1–V4 已关闭）；Ctrl+Tab 切页签（`attachCycleTabShortcut`，内容视图 + 壳两条焦点路径）与拖出页签成独立窗口（`detachTab` → `createDetachedWindow`，首页不可拖）见 `../docs/changes/2026-12-18.md` |
 | M6 出包（dir / zip / portable / NSIS） | ✅ | → [build-package.md](docs/build-package.md) |
 | M7 CI 流水线 | ✅ | `.github/workflows/electron-ci.yml`：**手动触发、一次跑完**（lint / unit / 探针 / 冒烟 / 出包），**无 `package` 开关** |
 
@@ -63,6 +63,9 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 10. **特权 IPC 一律走 `src/main/ipc-guard.ts::assertTrustedSender`**：窗口 / 页签 / 设置 / 悬浮球四类命令
    **两种模式都校验** `sender.id === 宿主 webContents.id`；`web2app:bootstrap` 还要求顶层框架。
    不要按「是否多页签」决定是否校验（2026-11-07 架构审查 H-3）。
+   ⚠️ 唯一例外是**从页签拖出的独立窗口**（`index.ts::isDetachedHost`）：它复用单窗口 `preload.js`（自绘
+   标题栏 / 加载层），因此 `win:*` 与 `web2app:bootstrap` 也认它（`app-ipc.ts::isHostSender`）；`tabs:*`
+   仍只认主窗壳页面（`assertShell`）。新增特权命令时不要把这个例外扩大成「任何 BrowserWindow 都信」。
 11. **注入资源清单只在 `scripts/staged-inject.cjs` 维护**：`stage-assets.cjs`（铺 `out/inject/`）与
    `check-asar-config.cjs`（出包后护栏）共用这一份，别在任一侧再写一份数组（否则新增文件时护栏会静默漏项）。
 12. **唤醒快捷键主进程也要校验**：保存前 `hotkey.ts::hotkeyProblem`（裸单键 / 系统占用 / `Shift+F1` /

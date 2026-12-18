@@ -37,7 +37,7 @@
 
 | # | 改动 | 说明 |
 | :-- | :--- | :--- |
-| 16 | `shell.html` 补最大化/还原按钮 + 双击标签栏空白最大化 | 动双壳单一真源 `shell.html`：Tauri 侧需同步注册命令，否则静默失败；且 Tauri 宿主 `resizable(false)` 下能否最大化需另测。见 §11-D2 |
+| 16 | `shell.html` 补最大化/还原按钮 | **✅ 2026-12-15 已完成**：`shell.html` 在最小化与关闭之间新增 `#max`（两枚图标按状态切换 + 提示「最大化/还原」）；Tauri 新命令 `toggle_maximize_host` / `is_host_maximized` 并随宿主 `Resized` 推送状态；Electron 同命令名走 `shell-preload` 白名单 + `tabs:*` IPC，`maximize/unmaximize` 事件推状态。双击标签栏空白最大化**未另做**（Electron 的 `-webkit-app-region: drag` 原生已有；Tauri 未改，避免与原生/双击路径双触发） |
 | 17 | 空闲页签启用 `backgroundThrottling` | 省电；**默认不改**（Tauri 隐藏窗口同样被系统节流，保持两壳行为一致）；探针模式必须保持 `false` |
 | 18 | 页签级「重新加载 / 复制链接」右键菜单 | Tauri 版没有，属新增能力，需先定需求 |
 | 19 | 页签内容圆角（`setBorderRadius`） | 默认不用，避免圆角遮罩在高 DPI / 无 GPU 下引入合成问题（§3-8 旁注） |
@@ -74,8 +74,8 @@
 
 ```bash
 # 无 GPU 沙箱必须带这两个参数（历史教训：只靠 disableHardwareAcceleration 不够）
-pnpm run probe --no-sandbox --in-process-gpu                 # 单窗口断言（v1.76 起 150 条；设计时 138 条）
-pnpm run probe --tabs --no-sandbox --in-process-gpu          # 页签断言组 59 条（2026-11-15 实测）
+pnpm run probe --no-sandbox --in-process-gpu                 # 单窗口断言（2026-12-16 实测 181 条）
+pnpm run probe --tabs --no-sandbox --in-process-gpu          # 页签断言组（2026-12-18 实测 92 条，含 P16 F5/缩放、P17 Ctrl+Tab/拖出）
 pnpm run tabs-v4 / tabs-v4-negative                          # V4 绘制顺序 正/负向对照（退出码即结论）
 
 # 打包产物自证（必须 Start-Process -Wait 取 ExitCode；直接 & 调用 GUI exe 是假绿）
@@ -148,7 +148,7 @@ Start-Process -FilePath "...\Web2App.exe" -ArgumentList '--probe','--tabs' -Wait
 | # | 决策 | 最终选择 |
 | :-- | :--- | :--- |
 | D1 | 本轮是否启动 M5 | ② 按 §10 实施（已全部完成，T0–T4 ✅、V1–V4 关闭） |
-| D2 | 宿主窗口的缩放/最大化能力 | ① 保守：等价 Tauri 现状（宿主不可缩放、无最大化按钮，保持 `shell.html` 不动）。**注意**：①会让多页签模式**丢掉**单窗口模式已有的最大化能力，属能力回退；如需可做 P2-16（要动双壳单一真源，Tauri 侧需同步注册命令） |
+| D2 | 宿主窗口的缩放/最大化能力 | ① 保守：等价 Tauri 现状（宿主不可缩放、无最大化按钮，保持 `shell.html` 不动）。**注意**：①会让多页签模式**丢掉**单窗口模式已有的最大化能力，属能力回退。**（2026-12-15 追加：已实现 P2-16 最大化按钮 —— 双壳共用 `shell.html` + 同名 IPC，宿主仍 `resizable(false)` 只能程序化最大化/还原）** |
 | D3 | 关闭最后一个页签 | ① 关闭宿主窗口（对齐 Tauri `close_tab_inner`） |
 | D4 | 隐藏页签是否保活（节流） | ① 默认节流（对齐 Tauri：隐藏窗口同样被系统节流）。若业务页有长连接/SSE 需后台运行应改②——属业务假设，需产品侧确认 |
 

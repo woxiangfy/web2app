@@ -99,7 +99,7 @@ export async function runProbe(ctx: ProbeContext): Promise<boolean> {
   await probeSec12TrayHotkey(ctx, p, HK)
   await probeSec13SettingsWindow(ctx, p, HK)
   await probeSec14CloseToTray(ctx, p, HK)
-  await probeSec15PageBehavior(p, wc)
+  await probeSec15PageBehavior(p, wc, base)
   await probeSec16FrameIsolation(p, nav, wc)
   await probeSec18PasswordManager(ctx, p, nav, wc)
   await probeSec17CloseButton(ctx, p, clickBtn)
@@ -1234,7 +1234,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
   p.check('关闭悬浮开关后球窗已销毁（复原，不留痕）', !ctx.m3.hasFloat(), 'hasFloat() = true')
 }
 
-async function probeSec15PageBehavior(p: Probe, wc: MainWebContents): Promise<void> {
+async function probeSec15PageBehavior(p: Probe, wc: MainWebContents, base: string): Promise<void> {
   // ---------- 15. M4 页面行为：F12 / 右键菜单 / 下载接管 ----------
   // 探针在这里只验「挂上了 + F12 真能开」这类**集成**事实；
   // 「菜单该出哪些项、另存为对话框给什么默认值」属纯规则，由 test/page-behavior.test.ts 钉。
@@ -1261,6 +1261,55 @@ async function probeSec15PageBehavior(p: Probe, wc: MainWebContents): Promise<vo
   const devtoolsOpened = await waitUntil(async () => wc.isDevToolsOpened(), 3000)
   p.check('F12：按下后开发者工具真的打开了', devtoolsOpened, '3s 内 isDevToolsOpened() 仍为 false')
   if (devtoolsOpened) wc.closeDevTools()
+
+  // ---------- F5 刷新（单窗口模式） ----------
+  // 用「页面全局标记被重载清掉」当判据：不可只看 listenerCount，必须证明真的发生了重载。
+  // 先落到夹具页做隔离（不依赖前一段停在哪个页面），测完不恢复（下一段自己 nav）。
+  await wc.loadURL(base + '/plain.html')
+  await sleep(250)
+  await wc.executeJavaScript('window.__probeF5Mark = 1; true', true)
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'F5' })
+  const reloadedByF5 = await waitUntil(async () => {
+    try {
+      return (await wc.executeJavaScript('typeof window.__probeF5Mark', true)) === 'undefined'
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check('F5：按下后页面真的重新加载了（全局标记被清掉）', reloadedByF5, '3s 内未观察到重载')
+
+  // ---------- Ctrl+滚轮缩放（单窗口模式） ----------
+  // 一次滚轮在 Electron 45 会派发两次同方向 zoom-changed，主进程去重后应只走一档。
+  const zoomBefore = wc.getZoomLevel()
+  const wheel = (ticks: number) =>
+    wc.sendInputEvent({
+      type: 'mouseWheel',
+      x: 100,
+      y: 100,
+      modifiers: ['control'],
+      deltaY: ticks * 120,
+      deltaX: 0,
+      wheelTicksY: ticks,
+      wheelTicksX: 0,
+    })
+  wheel(1)
+  const zoomedIn = await waitUntil(async () => wc.getZoomLevel() > zoomBefore, 1500)
+  const zoomAfterIn = wc.getZoomLevel()
+  p.check(
+    'Ctrl+滚轮：放大方向 zoomLevel 增大且只走一档（重复事件已去重）',
+    zoomedIn && Math.abs(zoomAfterIn - zoomBefore - 0.5) < 0.001,
+    `before=${zoomBefore} after=${zoomAfterIn}`
+  )
+  await sleep(80) // 让过去重窗口（30ms）
+  wheel(-1)
+  const zoomedOut = await waitUntil(async () => Math.abs(wc.getZoomLevel() - zoomBefore) < 0.001, 1500)
+  p.check(
+    'Ctrl+滚轮：缩小方向 zoomLevel 回到起始档位',
+    zoomedOut,
+    `before=${zoomBefore} after=${wc.getZoomLevel()}`
+  )
+  // 复原，避免影响后续段落 / 窗口几何假设。
+  wc.setZoomLevel(zoomBefore)
 }
 
 async function probeSec16FrameIsolation(p: Probe, nav: NavFn, wc: MainWebContents): Promise<void> {

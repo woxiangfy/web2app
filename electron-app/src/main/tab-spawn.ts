@@ -8,7 +8,14 @@
  */
 import type { ResolvedTarget } from './navigate'
 import { isInternalUrl, navFailText } from './nav-text'
-import { attachCloseTabShortcut, attachContextMenu, attachDevtools } from './page-behavior'
+import {
+  attachCloseTabShortcut,
+  attachContextMenu,
+  attachCycleTabShortcut,
+  attachDevtools,
+  attachReloadShortcut,
+  attachZoomShortcut,
+} from './page-behavior'
 import type { TabManager, TabsOptions } from './tabs'
 
 /**
@@ -171,6 +178,16 @@ export function makeTabSpawn(deps: TabSpawnDeps): TabsOptions['onSpawn'] {
     // M4 页面行为：F12 / 右键菜单（与单窗口模式同一套实现，逐视图挂）
     attachDevtools(view.webContents, devtools)
     attachContextMenu(view.webContents, openSettings)
+    // F5 刷新当前页签 + Ctrl+滚轮缩放（每个内容视图独立；缩放按 WebContents 隔离，见 page-behavior.ts）。
+    attachReloadShortcut(view.webContents, () => {
+      view.webContents.reload()
+    })
+    attachZoomShortcut(view.webContents)
+    // Ctrl+Tab / Ctrl+Shift+Tab 切换页签（焦点在网页内容里时走这条；焦点在壳上时走
+    // index.ts 那条）。切换只改视图可见性，不销毁当前 webContents ⇒ 无需 setImmediate。
+    attachCycleTabShortcut(view.webContents, (direction) => {
+      getTabManager()?.cycleActive(direction)
+    })
     // M5 快捷键：Ctrl+W 关闭当前页签（焦点在网页里时走这条；焦点在壳上时走 index.ts 那条）。
     // ⚠️ 关闭动作必须 `setImmediate`：本回调运行在该视图自己的 before-input-event 派发栈里，
     //    就地 close 属于「在自己的回调里销毁自己」（Electron 未定义安全边界），推到下一轮再关。

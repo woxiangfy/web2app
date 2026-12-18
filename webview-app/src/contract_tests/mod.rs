@@ -116,3 +116,12 @@ mod module_visibility_contract;
 
 #[cfg(test)]
 mod webview2_install_contract;
+
+#[cfg(test)]
+mod host_maximize_contract;
+
+#[cfg(test)]
+mod page_zoom_refresh_contract;
+
+#[cfg(test)]
+mod tab_cycle_detach_contract;

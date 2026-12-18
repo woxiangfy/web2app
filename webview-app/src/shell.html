@@ -3,13 +3,17 @@
   多页签宿主页（shell）：经自定义协议 shell://localhost/ 提供，仅 Windows 多页签模式使用。
   · 本页只渲染顶部标签栏，不承载网页内容；真正的网页在各自独立的 tab 窗口中。
   · 标签栏高度必须与 src/tabs.rs 的 TAB_BAR_HEIGHT（38px）一致，否则 tab 内容会与标签栏重叠/留缝。
-  · 通过 Tauri IPC 与 Rust 交互：switch_tab / close_tab / get_tabs /
-    minimize_host / close_host / open_settings（设置按钮；新建 tab 改由页面内 target="_blank" 触发）。
-  · 快捷键 **Ctrl+W** = 关闭当前激活页签（本页的 keydown 只管「焦点在标签栏」这一半；
-    焦点在网页里那一半由 Tauri 的 src/tab_keys.js / Electron 的 before-input-event 接住）。
+  · 通过 Tauri IPC 与 Rust 交互：switch_tab / cycle_tab / close_tab / detach_tab / get_tabs /
+    minimize_host / toggle_maximize_host / is_host_maximized / close_host / open_settings
+    （设置按钮；新建 tab 改由页面内 target="_blank" 触发）。
+  · 快捷键 **Ctrl+W** = 关闭当前激活页签、**Ctrl+Tab / Ctrl+Shift+Tab** = 下一个 / 上一个页签（循环）、
+    **F5** = 刷新当前激活页签（本页的 keydown 只管「焦点在标签栏」这一半；
+    焦点在网页里那一半由 Tauri 的 WebView2 原生加速键 / tab_keys.js 或 Electron 的 before-input-event 接住）。
+  · **拖出页签**：按住非首页页签拖到标签栏外松手 → invoke("detach_tab") 把该页签变成独立窗口；
+    首页固定位、不可拖（前端不启动拖拽 + 后端拒绝，两道成对）。
     注意：tab 的真实标题不是本页调命令回传的——远程 tab 页面只能发核心事件
     web2app:tab-title（应用命令对远程 origin 必被 ACL 拒），见 src/tab_title.js。
-  · 宿主窗口是 decorations(false)，系统标题栏不存在 → 设置 / 最小化 / 关闭按钮由本页右侧自绘。
+  · 宿主窗口是 decorations(false)，系统标题栏不存在 → 设置 / 最小化 / 最大化（还原）/ 关闭按钮由本页右侧自绘。
   · Rust 侧通过 window.__web2appTabs.render(items) 推送 tab 列表（含激活态）刷新。
   · 页签外观 = **Chrome 风**（2026-10-13）：顶部 8px 圆角、坐落条底、非激活透明 +
     相邻页签间短竖线、激活页签白底上浮阴影、关闭按钮为小圆点。**只改形状，不改配色** ——
@@ -162,6 +166,8 @@
       }
       /* 非激活页签悬停：淡色圆角底（Chrome 的 hover 反馈很轻，不改文字层级）。 */
       .tab:not(.active):hover { background: var(--hover); }
+      /* 页签被拖出（脱离标签栏 → 独立窗口）时的拖拽态：半透明表示正在被拖走。 */
+      .tab.dragging { opacity: .45; }
       @media (prefers-color-scheme: dark) {
         .tab.active {
           background: var(--tab-active-dark);
@@ -217,6 +223,10 @@
       /* 箭头字形比 13px 正文略大一点更好看，与历史一致。 */
       .nav-btn { font-size: 15px; }
       .win-btn svg { display: block; }
+      /* 最大化 / 还原按钮：两枚图标按窗口状态切换（.is-max 由 JS 按宿主推送的状态挂上）。 */
+      .win-btn .ico-restore { display: none; }
+      .win-btn.is-max .ico-max { display: none; }
+      .win-btn.is-max .ico-restore { display: block; }
       .nav-btn:hover, .win-btn:hover { background: var(--hover); }
       /* 关闭按钮 hover 用系统级红底白字（Windows 习惯），与单窗口 titlebar.js 的 .w2t-close 一致。 */
       .win-btn.close-win:hover { background: #e81123; color: #ffffff; }
@@ -278,6 +288,18 @@
         <button type="button" class="win-btn" id="min" data-tip="最小化" aria-label="最小化" data-page-node-id="HE1ESqr3C2a3CAfLATNjQ4">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" data-page-node-id="EnMHy0trtmGKFRSoiBmDsn">
             <path d="M0 5 H10" stroke="currentColor" stroke-width="1" fill="none" data-page-node-id="CIk85oSwl0GvquGSzpKwcf" />
+          </svg>
+        </button>
+        <!-- 最大化 / 还原：夹在最小化与关闭之间（Windows 系统按钮顺序）。
+             图标与提示由 `setMaximized` 按宿主窗口状态切换；状态变化由壳侧（Rust 窗口事件 /
+             Electron 主进程事件）推送 `window.__web2appTabs.setMaximized(bool)`，首帧靠
+             invoke("is_host_maximized") 取一次初值。 -->
+        <button type="button" class="win-btn" id="max" data-tip="最大化" aria-label="最大化">
+          <svg class="ico-max" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" stroke-width="1" fill="none" />
+          </svg>
+          <svg class="ico-restore" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M2.5 2.5 H9 V9 H2.5 Z M0.5 7.5 V0.5 H7.5 V2.5" stroke="currentColor" stroke-width="1" fill="none" />
           </svg>
         </button>
         <button type="button" class="win-btn close-win" id="closeHost" data-tip="关闭" aria-label="关闭" data-page-node-id="tJyan1JzUnXKDGoLoMWDyU">
@@ -355,7 +377,14 @@
       // 事件委托：切换 / 关闭
       // ⚠️ 首页不渲染 .close（见 render），所以关闭分支天然走不到它；后端 close_tab /
       //    closeTab 另有「首页拒绝关闭」的兜底，两处成对。
+      let suppressClick = false;
       tabsEl.addEventListener("click", (e) => {
+        if (suppressClick) {
+          suppressClick = false;
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const tab = e.target.closest(".tab");
         if (!tab) return;
         const label = tab.dataset.label;
@@ -366,10 +395,86 @@
         }
       });
 
+      // 拖出页签 → 独立窗口（首页固定位、不可拖：这里不启动拖拽，后端 detach_tab 也会拒绝）。
+      // 判定：按住非首页页签移动超过 6px 后，若在标签栏之外（下方内容区 / 窗口外）松手，
+      // 就以松手处的屏幕坐标调用 detach_tab。拖拽期间用 setPointerCapture 保证指针移出
+      // 标签栏 / 窗口后仍能收到 pointerup（WebView2 / Chromium 都支持）。
+      let drag = null;
+      tabsEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        if (e.target.classList.contains("close")) return;
+        const tab = e.target.closest(".tab");
+        if (!tab || tab.classList.contains("home")) return;
+        drag = {
+          label: tab.dataset.label,
+          el: tab,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          active: false,
+        };
+        try { tab.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      window.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        if (!drag.active) {
+          if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) < 6) return;
+          drag.active = true;
+          drag.el.classList.add("dragging");
+        }
+      });
+      function endDrag(e, cancelled) {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        const d = drag;
+        drag = null;
+        try { d.el.releasePointerCapture(d.pointerId); } catch (_) {}
+        d.el.classList.remove("dragging");
+        if (!d.active) return;
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 0);
+        if (cancelled) return;
+        const bar = d.el.closest(".bar");
+        const rect = bar ? bar.getBoundingClientRect() : { top: 0, bottom: 38 };
+        const outside =
+          e.clientY < rect.top || e.clientY > rect.bottom ||
+          e.clientX < 0 || e.clientX > window.innerWidth;
+        if (outside) {
+          invoke("detach_tab", {
+            label: d.label,
+            x: Math.round(e.screenX),
+            y: Math.round(e.screenY),
+          }).catch(() => {});
+        }
+      }
+      window.addEventListener("pointerup", (e) => endDrag(e, false));
+      window.addEventListener("pointercancel", (e) => endDrag(e, true));
+
       // Ctrl+W：关闭**当前激活**页签（与网页里那条通路同一个 close_tab 命令）。
       // ⚠️ 只在焦点落在标签栏（本页）时才有意义；焦点在网页里那条路由注入脚本（Tauri
       //    tab_keys.js）/ 主进程 before-input-event（Electron）接住。
       document.addEventListener("keydown", (e) => {
+        // Ctrl+Tab / Ctrl+Shift+Tab：切换到下一个 / 上一个页签（循环，到首尾回绕）。
+        // 双壳同名命令 cycle_tab（Tauri 在 tabs/ipc.rs，Electron 在 app-ipc.ts）；
+        // Electron 的真实按键走主进程 before-input-event（preventDefault 后不会派发到这里），
+        // 这段负责 Tauri 宿主窗口与探针合成 keydown 的共用通路。
+        if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab") {
+          e.preventDefault();
+          invoke("cycle_tab", { direction: e.shiftKey ? "prev" : "next" }).catch(() => {});
+          return;
+        }
+        // F5：刷新**当前激活**页签（焦点在标签栏时；网页内那一半由 Tauri 的 WebView2 原生
+        // 加速键 / Electron 的 before-input-event 接住）。与 Electron 侧 isReloadKey 逐条对齐：
+        // 只认裸 F5（不带修饰键），长按不连刷。
+        // 命令 reload_tab 双壳同名：Tauri 在 tabs/ipc.rs，Electron 在 app-ipc.ts（tabs:reload_tab）。
+        // Electron 的真实 F5 走主进程 before-input-event（preventDefault 后不会派发到这里），
+        // 这段只负责 Tauri 宿主窗口与探针合成 keydown 的共用通路。
+        if (e.key === "F5") {
+          if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+          if (e.repeat) return;
+          e.preventDefault();
+          invoke("reload_tab").catch(() => {});
+          return;
+        }
         // 与 Electron 侧 isCloseTabKey / Tauri 侧 tab_keys.js 逐条对齐：
         // 只认 Ctrl+W（不带 Shift / Alt / Meta），长按（repeat）不连关。
         if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
@@ -387,11 +492,24 @@
         invoke("close_tab", { label: active.label }).catch(() => {});
       });
 
-      // 窗口控制：最小化 / 设置 / 关闭（关闭走 Rust 侧「托盘隐藏 or 退出」的统一语义）。
+      // 窗口控制：最小化 / 最大化（还原）/ 设置 / 关闭（关闭走 Rust 侧「托盘隐藏 or 退出」的统一语义）。
       // 新建页签的「+」按钮已移除——新 tab 由页面内 target="_blank" / window.open() 触发。
       document.getElementById("min").addEventListener("click", () => {
         invoke("minimize_host").catch(() => {});
       });
+      // 最大化 / 还原：点按钮后由壳返回切换后的状态（同时壳侧窗口事件也会推一次，
+      // 覆盖 Win+↑ / 双击等外部入口）。图标与提示都只由 setMaximized 一处改。
+      const maxBtn = document.getElementById("max");
+      function setMaximized(on) {
+        const max = !!on;
+        maxBtn.classList.toggle("is-max", max);
+        maxBtn.dataset.tip = max ? "还原" : "最大化";
+        maxBtn.setAttribute("aria-label", max ? "还原" : "最大化");
+      }
+      maxBtn.addEventListener("click", () => {
+        invoke("toggle_maximize_host").then(setMaximized).catch(() => {});
+      });
+      invoke("is_host_maximized").then(setMaximized).catch(() => {});
       // 设置：本页是本地页面，直接 invoke 应用命令（远程页面不行，那条路见 titlebar.js）。
       document.getElementById("settings").addEventListener("click", () => {
         invoke("open_settings").catch(() => {});
@@ -415,8 +533,9 @@
         render(list.map(([label, title, active, home]) => ({ label, title, active, home })));
       }).catch(() => {});
 
-      // 暴露给 Rust：Rust 侧 push_tabs_to_shell 会调用 window.__web2appTabs.render(items)
-      window.__web2appTabs = { render };
+      // 暴露给 Rust：Rust 侧 push_tabs_to_shell 会调用 window.__web2appTabs.render(items)；
+      // push_max_state_to_shell（Electron 侧主进程事件同理）调 setMaximized(bool) 更新最大化图标。
+      window.__web2appTabs = { render, setMaximized };
     </script>
   </body>
 </html>

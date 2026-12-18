@@ -316,6 +316,11 @@ pub(crate) fn spawn_tab_with_target(
         // （若任由每个 tab 出任务栏按钮，会看到“多个相同图标”重复，用户侧反馈的“有两个窗口”。）
         .skip_taskbar(true)
         .resizable(false)
+        // 页面缩放（Ctrl+滚轮 / 触控板捏合）：开启 WebView2 `IsZoomControlEnabled`
+        // （对齐 Electron 侧 page-behavior.ts::attachZoomShortcut，且缩放按窗口隔离）。
+        // ⚠️ 宿主窗口（create_host_window）**不**开：标签栏不应被缩放。
+        // F5 刷新由 WebView2 默认浏览器加速键提供（wry 默认启用，绑定本 tab 页）。
+        .zoom_hotkeys_enabled(true)
         .visible(false)
         .background_color(crate::nav::SPLASH_BG)
         // ⚠️ 模式标记必须排在 OVERLAY_SCRIPT【之前】（初始化脚本按注册顺序执行）：
@@ -492,6 +497,238 @@ pub(super) fn activate_tab(app: &tauri::AppHandle, label: &str) {
 
     // 通知前端标签栏刷新激活态。
     push_tabs_to_shell(app);
+}
+
+/// 按方向切换页签（`Ctrl+Tab` = `"next"`，`Ctrl+Shift+Tab` = `"prev"`，首尾循环）。
+///
+/// 纯规则见 [`cycle_tab_index`]；页签数 ≤ 1 时静默无事发生（不报错 —— 快捷键按下去
+/// 没有可切换的目标不是故障）。调用方：shell.html 的 `cycle_tab` 命令与 tab_keys.js 的
+/// `web2app:cycle-tab` 核心事件。
+pub(super) fn cycle_tab_inner(app: &tauri::AppHandle, direction: &str) -> Result<(), String> {
+    let Some(forward) = parse_cycle_direction(direction) else {
+        return Err(format!(
+            "无效的页签切换方向：{direction}（仅支持 next / prev）"
+        ));
+    };
+    let (labels, active) = {
+        let state = app.state::<TabManager>();
+        let tabs = state.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        let active = *state.active.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            tabs.iter().map(|t| t.label.clone()).collect::<Vec<_>>(),
+            active,
+        )
+    };
+    let Some(next) = cycle_tab_index(active, labels.len(), forward) else {
+        return Ok(());
+    };
+    activate_tab(app, &labels[next]);
+    Ok(())
+}
+
+/// 从 `detached` 登记表移除一个独立窗口（窗口销毁时调用，幂等）。
+pub(super) fn unregister_detached(app: &tauri::AppHandle, label: &str) {
+    let state = app.state::<TabManager>();
+    state
+        .detached
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|l| l != label);
+}
+
+/// 当前地址是否只是页签的**本地占位页 / 内部页**（拖出时应改用入口地址）。
+///
+/// tab 建窗首文档是 `http://tauri.localhost/index.html`（加载层占位），启动失败时可能
+/// 停在 splash 或 about:blank；这些地址单独拖出去没有可显示的页面。与 Electron 侧
+/// `nav-text.ts::isInternalUrl` 同一判据（多加 wry 改写后的 `tauri.localhost` 形态）。
+pub(super) fn is_internal_tab_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Ok(parsed) = tauri::Url::parse(trimmed) {
+        return match parsed.scheme() {
+            "tauri" | "splash" | "about" => true,
+            "http" | "https" => parsed.host_str().is_some_and(|h| {
+                h.eq_ignore_ascii_case("tauri.localhost")
+                    || h.eq_ignore_ascii_case("splash.localhost")
+            }),
+            _ => false,
+        };
+    }
+    trimmed.to_ascii_lowercase().starts_with("about:")
+}
+
+/// 把窗口左上角 `(x, y)` 夹进显示器区域 `(ax, ay, aw, ah)` 内（纯函数，可单测）。
+///
+/// 窗口比显示器还大时只夹左上角（`max(0)`），不会出现 `min > max` 的非法 clamp 区间。
+pub(super) fn clamp_window_pos(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    area: (f64, f64, f64, f64),
+) -> (f64, f64) {
+    let (ax, ay, aw, ah) = area;
+    let max_x = ax + (aw - w).max(0.0);
+    let max_y = ay + (ah - h).max(0.0);
+    (x.clamp(ax, max_x), y.clamp(ay, max_y))
+}
+
+/// 计算拖出独立窗口的落点：以松手处的屏幕坐标为中心偏左上（让光标落在新窗口标题栏附近），
+/// 并夹进包含该落点的显示器区域，避免窗口跑到屏幕外。取不到显示器信息时原样返回。
+fn detached_window_pos(
+    app: &tauri::AppHandle,
+    screen_x: f64,
+    screen_y: f64,
+    w: f64,
+    h: f64,
+) -> (f64, f64) {
+    let x = screen_x - 120.0;
+    let y = screen_y - 16.0;
+    let (monitors, primary) = match app.get_webview_window(HOST_LABEL) {
+        Some(host) => (
+            host.available_monitors().unwrap_or_default(),
+            host.primary_monitor().ok().flatten(),
+        ),
+        None => (Vec::new(), None),
+    };
+    let logical = |m: &tauri::Monitor| -> (f64, f64, f64, f64) {
+        let s = m.scale_factor();
+        (
+            m.position().x as f64 / s,
+            m.position().y as f64 / s,
+            m.size().width as f64 / s,
+            m.size().height as f64 / s,
+        )
+    };
+    let mut chosen = monitors.iter().map(logical).find(|&(mx, my, mw, mh)| {
+        screen_x >= mx && screen_x <= mx + mw && screen_y >= my && screen_y <= my + mh
+    });
+    if chosen.is_none() {
+        chosen = primary.as_ref().map(logical);
+    }
+    match chosen {
+        Some(area) => clamp_window_pos(x, y, w, h, area),
+        None => (x, y),
+    }
+}
+
+/// 把指定页签**拖出**为一个独立窗口（`win-N`），并从宿主标签栏移除该页签。
+///
+/// 首页（位次 0）拒绝拖出（[`is_detachable_index`]）；其余页签：
+///   1. 取该 tab 窗口当前 URL（占位页 / 内部页时回落到缓存入口地址）；
+///   2. 新建一个无边框独立窗口（单窗口形态：注入 titlebar.js / loading 层 / dnd polyfill，
+///      共享同一 WebView2 数据目录与代理参数），直接导航到该 URL；
+///   3. 原页签走 [`close_tab_inner`] 移除（首页不可拖 ⇒ 至少还剩首页，不会关空宿主）。
+///
+/// 失败时原页签保持不动（先建新窗口成功、再关旧页签）。独立窗口登记在
+/// [`TabManager::detached`]，随宿主显隐 / 退出统一管理。
+pub(super) fn detach_tab_inner(
+    app: &tauri::AppHandle,
+    label: &str,
+    screen_x: Option<f64>,
+    screen_y: Option<f64>,
+) -> Result<String, String> {
+    {
+        let state = app.state::<TabManager>();
+        let tabs = state.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(idx) = tabs.iter().position(|t| t.label == label) else {
+            return Err(format!("拖出失败：页签 {label} 不存在"));
+        };
+        if !is_detachable_index(idx) {
+            dlog!("[tabs] 拒绝拖出首页页签（固定第一位、不可拖）：{label}");
+            return Err("首页页签不可拖出".to_string());
+        }
+    }
+
+    let Some(window) = app.get_webview_window(label) else {
+        return Err(format!("拖出失败：页签窗口 {label} 不存在"));
+    };
+    let current = window.url().map(|u| u.to_string()).unwrap_or_default();
+    let target = if is_internal_tab_url(&current) {
+        app.state::<TabManager>()
+            .navigation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|n| n.url.clone())
+    } else {
+        Some(current)
+    };
+    let Some(target) = target else {
+        return Err("拖出失败：尚未解析到可打开的地址".to_string());
+    };
+    let parsed: tauri::Url = target
+        .parse()
+        .map_err(|e| format!("拖出失败：地址不合法（{e}）"))?;
+
+    let new_label = {
+        let state = app.state::<TabManager>();
+        let mut counter = state
+            .detached_counter
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let n = *counter;
+        *counter += 1;
+        format!("{DETACHED_PREFIX}{n}")
+    };
+
+    let mut wb = WebviewWindowBuilder::new(app, &new_label, WebviewUrl::External(parsed))
+        .title(TITLE)
+        .resizable(true)
+        .inner_size(1100.0, 650.0)
+        .min_inner_size(400.0, 300.0)
+        .background_color(crate::nav::SPLASH_BG)
+        // 与单窗口主窗同一组初始化脚本（加载层 / extra / 拖拽 polyfill / 自绘标题栏）。
+        .initialization_script(
+            "window.__web2appLoadingMode = (location.hostname === 'splash.localhost' \
+             || location.protocol === 'splash:') ? 'splash' : 'overlay';",
+        )
+        .initialization_script(crate::loading::overlay_script())
+        .initialization_script(format!(
+            "window.web2appExtra = {};",
+            crate::config::extra_json()
+        ))
+        .disable_drag_drop_handler()
+        .initialization_script(include_str!("../dnd_polyfill.js"))
+        .decorations(false)
+        .zoom_hotkeys_enabled(true)
+        .initialization_script(include_str!("../titlebar.js"));
+    if let (Some(x), Some(y)) = (screen_x, screen_y) {
+        let (px, py) = detached_window_pos(app, x, y, 1100.0, 650.0);
+        wb = wb.position(px, py);
+    }
+    if let Some(proxy_args) = crate::config::build_proxy_args() {
+        wb = wb.additional_browser_args(proxy_args.as_str());
+    }
+    if let Some(dir) = crate::config::data_dir(app) {
+        wb = wb.data_directory(dir);
+    }
+
+    let detached = wb.build().map_err(|e| format!("创建独立窗口失败：{e}"))?;
+    {
+        let state = app.state::<TabManager>();
+        state
+            .detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(new_label.clone());
+    }
+    let app_evt = app.clone();
+    let label_evt = new_label.clone();
+    detached.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            unregister_detached(&app_evt, &label_evt);
+        }
+    });
+    let _ = detached.show();
+    let _ = detached.set_focus();
+
+    // 先建新窗口成功、再关旧页签（首页不可拖 ⇒ 不会触发关闭宿主分支）。
+    close_tab_inner(app, label);
+    dlog!("[tabs] 页签 {label} 已拖出为独立窗口 {new_label}（{target}）");
+    Ok(new_label)
 }
 
 /// 关闭指定 tab：销毁窗口、移除记录，若关闭的是激活 tab 则激活相邻 tab。
@@ -717,6 +954,17 @@ pub(crate) fn destroy_all_tabs(app: &tauri::AppHandle) {
             let _ = w.destroy();
         }
     }
+    // 拖出页签形成的独立窗口同样是独立顶层窗口，宿主真正退出时必须一并销毁。
+    let detached = {
+        let state = app.state::<TabManager>();
+        let mut guard = state.detached.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for label in detached {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.destroy();
+        }
+    }
 }
 
 /// 批量显隐所有 tab 窗口（宿主窗口隐藏到托盘 / 恢复时调用，避免“窗口没了但内容还留在桌面上”）。
@@ -729,13 +977,29 @@ pub(crate) fn set_tabs_visible(app: &tauri::AppHandle, visible: bool) {
     // 是否需要真正动窗口（避免宿主每次 Resized 都重复 show/hide）。
     TABS_SUSPENDED.store(!visible, Ordering::SeqCst);
 
-    let (idx, labels) = {
+    let (idx, labels, detached) = {
         let state = app.state::<TabManager>();
         let tabs = state.tabs.lock().unwrap_or_else(|p| p.into_inner());
         let idx = *state.active.lock().unwrap_or_else(|p| p.into_inner());
         let labels = tabs.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
-        (idx, labels)
+        let detached = state
+            .detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        (idx, labels, detached)
     };
+
+    // 拖出页签形成的独立窗口与宿主同显隐（隐藏到托盘时不能留在桌面上）。
+    for label in &detached {
+        if let Some(w) = app.get_webview_window(label) {
+            if visible {
+                let _ = w.show();
+            } else {
+                let _ = w.hide();
+            }
+        }
+    }
 
     if visible && labels.is_empty() {
         let _ = spawn_tab(app);
@@ -890,6 +1154,9 @@ pub(crate) fn create_host_window(app: &tauri::AppHandle) -> Result<WebviewWindow
             WindowEvent::Resized(_) => {
                 sync_tabs_with_host(&app_handle);
                 relayout(&app_handle);
+                // 最大化 / 还原（含 Win+↑、双击标题栏等外部入口）都会走 Resized：
+                // 同步标签栏按钮的「最大化 ↔ 还原」图标。
+                push_max_state_to_shell(&app_handle);
             }
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 relayout(&app_handle);
@@ -923,4 +1190,49 @@ pub(crate) fn minimize_host(app: tauri::AppHandle) {
 #[tauri::command]
 pub(crate) fn close_host(app: tauri::AppHandle) {
     close_host_window(&app);
+}
+
+/// 把宿主窗口当前最大化状态推给标签栏（切换最大化 / 还原图标与提示）。
+///
+/// 推送覆盖按钮点击以外的入口（Win+↑、双击标题栏空白处等）：它们在宿主窗口上表现为
+/// `WindowEvent::Resized`，由 [`create_host_window`] 的事件回调调用本函数。
+/// 壳页面首帧则自己 `invoke("is_host_maximized")` 取初值（此刻页面可能还没加载完，eval 会落空）。
+pub(super) fn push_max_state_to_shell(app: &tauri::AppHandle) {
+    let Some(host) = app.get_webview_window(HOST_LABEL) else {
+        return;
+    };
+    let max = host.is_maximized().unwrap_or(false);
+    let js = format!(
+        "try{{window.__web2appTabs&&window.__web2appTabs.setMaximized({max});}}catch(e){{}}"
+    );
+    let _ = host.eval(&js);
+}
+
+/// 前端：切换宿主窗口最大化 / 还原，返回切换后的状态（`true` = 已最大化）。
+///
+/// 宿主是 `resizable(false)` 的窗口（见 [`create_host_window`]），但 Windows 的
+/// `SW_MAXIMIZE` 不受 `WS_MAXIMIZEBOX` 限制（tao 的 `maximize()` 直接 `ShowWindow`），
+/// 最大化后由宿主 `Resized` 回调里的 [`relayout`] 把 tab 窗口重新贴齐内容区。
+#[tauri::command]
+pub(crate) fn toggle_maximize_host(app: tauri::AppHandle) -> bool {
+    let Some(host) = app.get_webview_window(HOST_LABEL) else {
+        return false;
+    };
+    if host.is_maximized().unwrap_or(false) {
+        let _ = host.unmaximize();
+    } else {
+        let _ = host.maximize();
+    }
+    let max = host.is_maximized().unwrap_or(false);
+    // Resized 回调也会推，这里立刻推一次保证按钮图标与返回值一致、不等事件轮转。
+    push_max_state_to_shell(&app);
+    max
+}
+
+/// 前端：查询宿主窗口当前是否最大化（壳页面初始化时同步按钮图标）。
+#[tauri::command]
+pub(crate) fn is_host_maximized(app: tauri::AppHandle) -> bool {
+    app.get_webview_window(HOST_LABEL)
+        .map(|host| host.is_maximized().unwrap_or(false))
+        .unwrap_or(false)
 }

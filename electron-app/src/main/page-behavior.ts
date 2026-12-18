@@ -11,14 +11,17 @@
  * | 右键菜单 | 原生菜单上**移除** print / save* / moreTools，**追加**「设置」 | 自建菜单，同样不给打印/另存为，同样带「设置」 |
  * | 下载 | 系统「另存为」（`save_dialog.rs`）→ 用户定落盘位置 | `dialog.showSaveDialog` → `item.setSavePath()` |
  * | Ctrl+W 关页签 | tab 页面注入 `tab_keys.js` → 核心事件 `web2app:close-tab` | 本文件的 `attachCloseTabShortcut()`（`before-input-event`） |
+ * | Ctrl+Tab 切页签 | tab 页面注入 `tab_keys.js` → 核心事件 `web2app:cycle-tab`；标签栏 shell.html 直接 invoke `cycle_tab` | 本文件的 `attachCycleTabShortcut()`（`before-input-event`） |
+ * | F5 刷新 / Ctrl+滚轮缩放 | WebView2 原生加速键与 `zoom_hotkeys_enabled(true)` | 本文件的 `attachReloadShortcut()` / `attachZoomShortcut()` |
  *
  * ⚠️ 本文件的分层是**刻意**的，别顺手糊在一起：
- *   - **纯函数区**（`isDevtoolsKey` / `devtoolsEnabled` / `contextMenuTemplate` /
- *     `saveDialogOptions`）：不碰任何 Electron API、不需要窗口，故能被
- *     `test/page-behavior.test.ts` 在毫秒级直接钉住。菜单「该出哪些项、哪些禁用」
- *     正是那种「错了也不报错」的规则，值得脱离 GUI 覆盖；
- *   - **挂载区**（`attachDevtools` / `attachContextMenu` / `attachDownload`）：只做
- *     「把纯函数的结论接到 Electron 事件上」，真实行为由探针（`probe.ts`）验。
+ *   - **纯函数区**（`isDevtoolsKey` / `isReloadKey` / `nextZoomLevel` / `isDuplicateZoom` /
+ *     `devtoolsEnabled` / `contextMenuTemplate` / `saveDialogOptions`）：不碰任何 Electron API、
+ *     不需要窗口，故能被 `test/page-behavior.test.ts` 在毫秒级直接钉住。菜单「该出哪些项、
+ *     哪些禁用」与缩放步进 / 边界 / 去重正是那种「错了也不报错」的规则，值得脱离 GUI 覆盖；
+ *   - **挂载区**（`attachDevtools` / `attachContextMenu` / `attachDownload` / `attachReloadShortcut` /
+ *     `attachZoomShortcut`）：只做「把纯函数的结论接到 Electron 事件上」，真实行为由探针
+ *     （`probe.ts` / `probe-tabs.ts`）验。
  *
  * ⚠️ 为什么右键菜单要**自建**而不是沿用 Chromium 原生菜单：Electron 根本不把 WebView2 /
  *   Chromium 的原生上下文菜单暴露给主进程，只有 `context-menu` 事件 + 一堆参数。
@@ -111,6 +114,65 @@ export function isCloseTabKey(input: KeyInputLike | null | undefined): boolean {
   // ⚠️ 不要改成按 `input.code` 兜底：`code` 按 US 布局命名，AZERTY 上「生出 w 的物理键」
   //   是 KeyZ ⇒ 用户按 Ctrl+Z（撤销）会被当成 Ctrl+W 关掉页签。双壳契约测试正反两项钉住。
   return input.key === 'w' || input.key === 'W'
+}
+
+/**
+ * 是否是「刷新当前页面」的那次按键：**F5**（无修饰键、非长按）。
+ *
+ * ⚠️ 与 Tauri 侧的判据对齐：`shell.html`（焦点在标签栏时）用同一组规则；tab 内容页
+ *    （Tauri）由 WebView2 原生加速键处理 F5。Electron 默认 **不会** 因 F5 刷新页面（实测
+ *    `before-input-event` 能收到 `key: 'F5'` 但页面导航数为 0），所以必须由主进程接住。
+ *
+ * ⚠️ 排除修饰键与长按：
+ *   · Ctrl+Shift+… / Alt 组合留给系统与页面自身，不在这里吞掉；
+ *   · 长按 F5 不连刷（与 `isCloseTabKey` 的 `isAutoRepeat` 同一取舍）：Reload 会丢掉页面
+ *     状态，按一秒钟连刷几十次不是用户想要的。
+ */
+export function isReloadKey(input: KeyInputLike | null | undefined): boolean {
+  if (!input || input.type !== 'keyDown') return false
+  if (input.control || input.shift || input.alt || input.meta) return false
+  if (input.isAutoRepeat) return false
+  return input.key === 'F5'
+}
+
+/**
+ * Ctrl+滚轮缩放的参数（对齐 Chromium / WebView2 的默认手感）。
+ *
+ * Electron 的 `setZoomLevel` 以 `scale := 1.2 ^ level` 换算，步进 ±0.5 约等于每格 ~1.095 倍；
+ * 可显示区间 25%–500%（见 `electron.d.ts::setZoomLevel`），与 Tauri/WebView2 的缩放范围一致。
+ */
+export const ZOOM_STEP_LEVEL = 0.5
+const ZOOM_MIN_LEVEL = Math.log(0.25) / Math.log(1.2)
+const ZOOM_MAX_LEVEL = Math.log(5) / Math.log(1.2)
+
+/**
+ * 按方向算下一档缩放级别（纯函数，已钳在 25%–500%）。
+ *
+ * 为什么自己在主进程算而不是交给 Chromium：实测 Electron 45 在 `default` / `isolated` /
+ * `manual` / `disabled` 四种 `zoomMode` 下都只发 `zoom-changed`，**不会**自动改缩放；
+ * 不自己 `setZoomLevel` 的话 Ctrl+滚轮完全没反应。
+ */
+export function nextZoomLevel(current: number, direction: 'in' | 'out'): number {
+  const next = current + (direction === 'in' ? ZOOM_STEP_LEVEL : -ZOOM_STEP_LEVEL)
+  return Math.min(ZOOM_MAX_LEVEL, Math.max(ZOOM_MIN_LEVEL, next))
+}
+
+/**
+ * 同一次滚轮动作的重复 `zoom-changed` 是否应被丢弃（去重窗口 30ms）。
+ *
+ * ⚠️ 实测 Electron 45 一次 Ctrl+滚轮 `sendInputEvent` 会同步派发**两次**同方向的
+ *    `zoom-changed`（间隔 0ms）；不过滤的话一格滚轮会连跳两档。同一方向、窗口内才丢；
+ *    反方向（先放大再立刻缩小）必须放行。
+ */
+export const ZOOM_DEDUPE_MS = 30
+
+export function isDuplicateZoom(
+  prevDir: 'in' | 'out' | null,
+  prevAt: number,
+  dir: 'in' | 'out',
+  now: number,
+): boolean {
+  return prevDir === dir && now - prevAt < ZOOM_DEDUPE_MS
 }
 
 /** 右键菜单项规格（纯数据：`label` 为 null 表示分隔线）。 */
@@ -273,6 +335,87 @@ export function attachCloseTabShortcut(wc: WebContents, onClose: () => void): vo
     if (!isCloseTabKey(input)) return
     event.preventDefault()
     onClose()
+  })
+}
+
+/**
+ * 是否是「切换页签」的按键：**Ctrl+Tab**（下一个）或 **Ctrl+Shift+Tab**（上一个）。
+ *
+ * 与 Tauri 侧 `tab_keys.js`（内容页）/ `shell.html`（标签栏）同一判据：
+ *   · 只认 `keyDown` + `key === 'Tab'` + `control === true`；
+ *   · 排除 Alt / Meta（只认最窄的 Ctrl 组合，避免与系统 / 输入法组合键撞车）；
+ *   · Shift 只表示反向（prev），不是排除项；长按（isAutoRepeat）**放行**（浏览器按住
+ *     Ctrl+Tab 会连续切换页签，与 Ctrl+W 的「长按不连关」取舍不同）。
+ */
+export function cycleTabDirection(input: KeyInputLike | null | undefined): 'next' | 'prev' | null {
+  if (!input || input.type !== 'keyDown') return null
+  if (input.control !== true || input.alt || input.meta) return null
+  if (input.key !== 'Tab') return null
+  return input.shift ? 'prev' : 'next'
+}
+
+/**
+ * Ctrl+Tab / Ctrl+Shift+Tab → 切换页签。
+ *
+ * ⚠️ `event.preventDefault()` 不可省：不拦的话这次按键会继续派发给页面（或触发表单焦点
+ *    遍历），与 `attachCloseTabShortcut` 同一条姿势。
+ * ⚠️ 挂载点与 Ctrl+W 对齐两条焦点路径：
+ *   ① 每个页签内容视图（`tab-spawn.ts`）→ `tabManager.cycleActive(dir)`；
+ *   ② 多页签壳页面（`index.ts`，焦点在标签栏时）→ 同样 `tabManager.cycleActive(dir)`。
+ */
+export function attachCycleTabShortcut(
+  wc: WebContents,
+  onCycle: (direction: 'next' | 'prev') => void,
+): void {
+  wc.on('before-input-event', (event, input) => {
+    const dir = cycleTabDirection(input)
+    if (!dir) return
+    event.preventDefault()
+    onCycle(dir)
+  })
+}
+
+/**
+ * F5 → 刷新页面（传入回调以便多页签壳页面刷新「当前激活页签」而不是壳自己）。
+ *
+ * ⚠️ `event.preventDefault()` 不可省：不拦的话这次按键会继续派发给页面，页面若也处理 F5
+ *    就会「刷新 + 页面动作」双触发；与 `attachCloseTabShortcut` 同一条姿势。
+ * ⚠️ 挂载点共三处（与 Ctrl+W 的两条焦点路径对齐）：
+ *   ① 单窗口主窗（`index.ts`）→ `wc.reload()`；
+ *   ② 每个页签内容视图（`tab-spawn.ts`）→ `view.webContents.reload()`；
+ *   ③ 多页签壳页面（`index.ts`）→ `tabManager.reloadActive()`（焦点在标签栏时刷新激活页签）。
+ */
+export function attachReloadShortcut(wc: WebContents, onReload: () => void): void {
+  wc.on('before-input-event', (event, input) => {
+    if (!isReloadKey(input)) return
+    event.preventDefault()
+    onReload()
+  })
+}
+
+/**
+ * Ctrl+滚轮 → 缩放当前 `WebContents`（对齐 Tauri 侧 WebView2 `zoom_hotkeys_enabled(true)`）。
+ *
+ * ⚠️ `setZoomMode('isolated')` 是必须的：让缩放按 `WebContents`（= 页签）独立，不影响同源
+ *    其它页签；`isolated` 模式跨导航保持当前缩放（`electron.d.ts::setZoomMode`）。
+ *    不这样设的话 Chromium 默认按 origin 全局传播，调一个页签会连带改变另一个同站页签。
+ * ⚠️ Chromium 不会自动缩放（见 `nextZoomLevel` 注释），`zoom-changed` 必须自己落到
+ *    `setZoomLevel`；一次滚轮两次事件由 `isDuplicateZoom` 去重。
+ * ⚠️ 壳页面（标签栏）**不挂**本函数：标签栏不是网页内容，Ctrl+滚轮在标签栏上不应把壳缩放。
+ */
+export function attachZoomShortcut(wc: WebContents): void {
+  wc.setZoomMode('isolated')
+  let lastDir: 'in' | 'out' | null = null
+  let lastAt = 0
+  wc.on('zoom-changed', (event, zoomDirection) => {
+    // electron.d.ts：zoomDirection 只会是 'in' / 'out'
+    const dir: 'in' | 'out' = zoomDirection === 'in' ? 'in' : 'out'
+    event.preventDefault()
+    const now = Date.now()
+    if (isDuplicateZoom(lastDir, lastAt, dir, now)) return
+    lastDir = dir
+    lastAt = now
+    wc.setZoomLevel(nextZoomLevel(wc.getZoomLevel(), dir))
   })
 }
 

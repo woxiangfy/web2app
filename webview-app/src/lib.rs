@@ -247,12 +247,25 @@ pub fn run() {
             tabs::create_tab,
             #[cfg(windows)]
             tabs::switch_tab,
+            // Ctrl+Tab / Ctrl+Shift+Tab 切换页签（shell.html 双壳共用，命令名与 Electron 一致）。
+            #[cfg(windows)]
+            tabs::cycle_tab,
+            // 拖出非首页页签为独立窗口（shell.html 双壳共用，命令名与 Electron 一致）。
+            #[cfg(windows)]
+            tabs::detach_tab,
             #[cfg(windows)]
             tabs::close_tab,
+            // 标签栏 F5：刷新当前激活页签（shell.html 双壳共用，命令名与 Electron 一致）。
+            #[cfg(windows)]
+            tabs::reload_tab,
             #[cfg(windows)]
             tabs::get_tabs,
             #[cfg(windows)]
             tabs::minimize_host,
+            #[cfg(windows)]
+            tabs::toggle_maximize_host,
+            #[cfg(windows)]
+            tabs::is_host_maximized,
             #[cfg(windows)]
             tabs::close_host,
             // 设置页「立即显示悬浮图标」按钮。⚠️ 必须【跨平台注册】：dist/settings.html 是
@@ -430,6 +443,24 @@ pub fn run() {
                 }
             });
 
+            // tab 页面 Ctrl+Tab / Ctrl+Shift+Tab（tab_keys.js）→ 切换页签（首尾循环）。
+            // 事件名与脚本字面量逐字一致（静态守卫 tab_cycle_detach_contract）；payload 带
+            // 一次性 token 防伪，方向只认 next / prev。
+            let cycle_handle = handle.clone();
+            app.listen(tabs::TAB_CYCLE_EVENT, move |event| {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct TabCyclePayload {
+                    label: String,
+                    token: String,
+                    direction: String,
+                }
+                match serde_json::from_str::<TabCyclePayload>(event.payload()) {
+                    Ok(p) => tabs::request_cycle_tab(&cycle_handle, p.label, p.token, p.direction),
+                    Err(e) => dlog!("[tabs] 切换页签事件 payload 无法解析：{e}"),
+                }
+            });
+
             // tab 页面「真实网页文档已提交」（tab_doc_ready.js）→ 标记该 tab committed。
             // 附件下载不产生文档 ⇒「只为下载而开的页签」永远收不到本事件；下载落盘 / 取消后
             // 据此自动关页签（见 webview_hooks 的 DownloadStarting 与 close_tab_after_download）。
@@ -542,6 +573,11 @@ pub fn run() {
                 // “后退/前进 + 最小化/最大化/关闭”按钮（仅单窗口模式生效；多页签模式见
                 // tabs.rs 的宿主窗口 + shell.html 标签栏）。依赖 withGlobalTauri 暴露的 __TAURI__。
                 .decorations(false)
+                // 页面缩放（Ctrl+滚轮 / 触控板捏合）：WebView2 `IsZoomControlEnabled` 默认被
+                // tauri 的 `zoom_hotkeys_enabled`（默认 false）显式关掉，必须打开。F5 刷新已由
+                // WebView2 默认浏览器加速键提供（wry 默认 AreBrowserAcceleratorKeysEnabled=true）。
+                // 对齐 Electron 侧 page-behavior.ts::attachZoomShortcut（Ctrl+滚轮缩放）。
+                .zoom_hotkeys_enabled(true)
                 .initialization_script(include_str!("titlebar.js"))
                 // 兜底重注入：正常路径下每次导航都会执行上面的 initialization_script，但 WebView2
                 // 存在「某些新文档拿不到 AddScriptToExecuteOnDocumentCreated 脚本」的路径（例如

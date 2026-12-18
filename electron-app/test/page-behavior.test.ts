@@ -14,10 +14,16 @@ import {
   canHistoryGoBack,
   canHistoryGoForward,
   contextMenuTemplate,
+  cycleTabDirection,
   devtoolsEnabled,
   isBuiltinUrl,
   isCloseTabKey,
   isDevtoolsKey,
+  isDuplicateZoom,
+  isReloadKey,
+  nextZoomLevel,
+  ZOOM_DEDUPE_MS,
+  ZOOM_STEP_LEVEL,
   saveDialogOptions,
   type MenuItemSpec,
 } from '../src/main/page-behavior.ts'
@@ -86,6 +92,67 @@ test('isCloseTabKey：长按不连关（isAutoRepeat 直接否）', () => {
     isCloseTabKey({ type: 'keyDown', key: 'w', control: true, isAutoRepeat: true }),
     false
   )
+})
+
+test('cycleTabDirection：只认 Ctrl+Tab（next）/ Ctrl+Shift+Tab（prev），长按放行', () => {
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'Tab', control: true }), 'next')
+  assert.equal(
+    cycleTabDirection({ type: 'keyDown', key: 'Tab', control: true, shift: true }),
+    'prev',
+  )
+  // 长按放行（浏览器按住 Ctrl+Tab 连续切换；与 Ctrl+W 的长按不连关不同）
+  assert.equal(
+    cycleTabDirection({ type: 'keyDown', key: 'Tab', control: true, isAutoRepeat: true }),
+    'next',
+  )
+  // 无 Ctrl / keyUp / 其它键 / Alt / Meta 一律不算
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'Tab' }), null)
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'Tab', control: false }), null)
+  assert.equal(cycleTabDirection({ type: 'keyUp', key: 'Tab', control: true }), null)
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'Tab', control: true, alt: true }), null)
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'Tab', control: true, meta: true }), null)
+  assert.equal(cycleTabDirection({ type: 'keyDown', key: 'w', control: true }), null)
+  assert.equal(cycleTabDirection(null), null)
+  assert.equal(cycleTabDirection(undefined), null)
+})
+
+// ---------- isReloadKey：只认裸 F5 的 keyDown ----------
+
+test('isReloadKey：只认 F5 的 keyDown（keyUp / 其它键 / 修饰键 / 长按都不算）', () => {
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5' }), true)
+  assert.equal(isReloadKey({ type: 'keyUp', key: 'F5' }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5', isAutoRepeat: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5', control: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5', shift: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5', alt: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F5', meta: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'F4' }), false)
+  assert.equal(isReloadKey({ type: 'keyDown', key: 'r', control: true }), false)
+  assert.equal(isReloadKey({ type: 'keyDown' }), false)
+  assert.equal(isReloadKey(null), false)
+  assert.equal(isReloadKey(undefined), false)
+})
+
+// ---------- 缩放：步进 / 边界 / 去重 ----------
+
+test('nextZoomLevel：in 增 out 减，步进 ±0.5 并钳在 25%–500%', () => {
+  assert.equal(nextZoomLevel(0, 'in'), ZOOM_STEP_LEVEL)
+  assert.equal(nextZoomLevel(0, 'out'), -ZOOM_STEP_LEVEL)
+  // 边界：不越出 Chromium 可显示范围（0.25 / 5.0 对应的 level）
+  const minLevel = Math.log(0.25) / Math.log(1.2)
+  const maxLevel = Math.log(5) / Math.log(1.2)
+  assert.equal(nextZoomLevel(minLevel, 'out'), minLevel, '已到最小缩放不再继续减小')
+  assert.equal(nextZoomLevel(maxLevel, 'in'), maxLevel, '已到最大缩放不再继续增大')
+  assert.ok(nextZoomLevel(maxLevel - 0.1, 'in') <= maxLevel)
+  assert.ok(nextZoomLevel(minLevel + 0.1, 'out') >= minLevel)
+})
+
+test('isDuplicateZoom：同方向 30ms 内只取一次，换方向 / 超时放行', () => {
+  assert.equal(isDuplicateZoom('in', 1000, 'in', 1000), true, '同一次滚轮的第二次事件')
+  assert.equal(isDuplicateZoom('in', 1000, 'in', 1000 + ZOOM_DEDUPE_MS - 1), true)
+  assert.equal(isDuplicateZoom('in', 1000, 'in', 1000 + ZOOM_DEDUPE_MS), false, '窗口外放行')
+  assert.equal(isDuplicateZoom('in', 1000, 'out', 1001), false, '反方向必须放行')
+  assert.equal(isDuplicateZoom(null, 0, 'in', 1), false, '第一次事件')
 })
 
 // ---------- 右键菜单：对齐 Tauri 的裁剪（不给打印 / 另存为 / 更多工具） ----------

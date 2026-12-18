@@ -21,10 +21,54 @@ pub(crate) fn switch_tab(app: tauri::AppHandle, label: String) {
     activate_tab(&app, &label);
 }
 
+/// 前端：按方向切换页签（`Ctrl+Tab` / `Ctrl+Shift+Tab`，首尾循环）。
+///
+/// `direction` 只接受 `"next"` / `"prev"`（非法值返回可读错误）。与 Electron 侧
+/// `tabs:cycle_tab` 同名（shell.html 是双壳共用页面）。
+#[tauri::command]
+pub(crate) fn cycle_tab(app: tauri::AppHandle, direction: String) -> Result<(), String> {
+    cycle_tab_inner(&app, &direction)
+}
+
+/// 前端：把非首页页签拖出为独立窗口（`win-N`），返回新窗口 label。
+///
+/// `x` / `y` 为松手处的屏幕坐标（逻辑像素，可选；缺省时由系统决定位置）。
+/// 首页页签固定第一位、不可拖出 —— 后端拒绝（与 shell.html 不启动首页拖拽成对）。
+#[tauri::command]
+pub(crate) fn detach_tab(
+    app: tauri::AppHandle,
+    label: String,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<String, String> {
+    detach_tab_inner(&app, &label, x, y)
+}
+
 /// 前端：关闭指定 tab。
 #[tauri::command]
 pub(crate) fn close_tab(app: tauri::AppHandle, label: String) {
     close_tab_inner(&app, &label);
+}
+
+/// 前端：刷新当前激活页签（标签栏 F5；shell.html 是双壳共用页面，Electron 同名 `tabs:reload_tab`）。
+///
+/// ⚠️ 只刷**激活**页签：F5 的语义是「刷新我正在看的这一页」，与设置页「清除全部」的
+///    `web_data::reload_content_pages`（全部重载）不同。没有激活页签时返回可读错误。
+#[tauri::command]
+pub(crate) fn reload_tab(app: tauri::AppHandle) -> Result<(), String> {
+    let label = {
+        let state = app.state::<TabManager>();
+        let active = *state.active.lock().unwrap_or_else(|p| p.into_inner());
+        let tabs = state.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        tabs.get(active).map(|t| t.label.clone())
+    };
+    let Some(label) = label else {
+        return Err("刷新失败：没有激活页签".to_string());
+    };
+    let Some(window) = app.get_webview_window(&label) else {
+        return Err(format!("刷新失败：页签窗口 {label} 不存在"));
+    };
+    window.reload().map_err(|e| format!("刷新失败：{e}"))
 }
 
 /// 前端：获取当前 tab 列表（label + title + active + home），用于初始化标签栏。
@@ -165,6 +209,27 @@ pub(crate) fn request_close_tab(app: &tauri::AppHandle, label: String, token: St
     }
     dlog!("[tabs] 收到 Ctrl+W，关闭页签：{label}");
     close_tab_inner(app, &label);
+}
+
+/// tab 页面里 Ctrl+Tab / Ctrl+Shift+Tab（`src/tab_keys.js`）经核心事件到达后的落地：
+/// 校验 label/token 后按方向切换页签（首尾循环）。
+///
+/// 与 [`request_close_tab`] 同一条防伪理由：app.listen 的 Event 不携带发送窗口标识，
+/// payload 必须带建窗时注入该 tab 的一次性 token。方向判据与命令 `cycle_tab` 共用
+/// [`parse_cycle_direction`] / [`cycle_tab_inner`]。
+pub(crate) fn request_cycle_tab(
+    app: &tauri::AppHandle,
+    label: String,
+    token: String,
+    direction: String,
+) {
+    if !tab_token_matches(app, &label, &token) {
+        dlog!("[tabs] 拒绝 Ctrl+Tab 切换页签：label/token 与在册 tab 不匹配（label={label}）");
+        return;
+    }
+    if let Err(e) = cycle_tab_inner(app, &direction) {
+        dlog!("[tabs] Ctrl+Tab 切换页签失败：{e}");
+    }
 }
 
 /// 计算 `target="_blank"` / `window.open()` 弹窗在**新 tab** 中应该落在哪里。

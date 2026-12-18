@@ -170,9 +170,14 @@ fn required_commands_are_registered() {
     for name in [
         "create_tab",
         "switch_tab",
+        "cycle_tab",
+        "detach_tab",
         "close_tab",
+        "reload_tab",
         "get_tabs",
         "minimize_host",
+        "toggle_maximize_host",
+        "is_host_maximized",
         "close_host",
     ] {
         assert!(

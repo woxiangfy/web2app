@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "detached-window-chrome",
+  "description": "多页签模式下拖出页签形成的独立窗口（label 形如 win-N）：与单窗口主窗（capabilities/default.json）一样加载远程页面并注入自绘标题栏 titlebar.js，因此需要同一组窗口控制与事件权限（minimize / toggle-maximize / close / start-dragging / internal-toggle-maximize / event:emit）。缺任一条的典型表象是「拖出的窗口标题栏按钮点了没反应」且只有一条被 ACL 拒绝的日志。⚠️ 不要合并进 default.json 的 windows: [\"main\"] —— 权限必须按窗口 label 显式命中。",
+  "windows": ["win-*"],
+  "remote": {
+    "urls": ["http://*:*", "https://*:*"]
+  },
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:event:allow-emit"
+  ]
+}

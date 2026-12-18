@@ -53,6 +53,42 @@ pub(super) fn is_home_index(i: usize) -> bool {
     i == 0
 }
 
+/// 该位次的页签是否允许被「拖出」成独立窗口。
+///
+/// 首页固定在第一位、不可关闭、也不可拖出（前端不启动拖拽 + 后端 `detach_tab_inner`
+/// 拒绝，两道成对）；其余页签一律可拖出。规则仍只认 [`is_home_index`] 一份实现。
+pub(super) fn is_detachable_index(i: usize) -> bool {
+    !is_home_index(i)
+}
+
+/// 解析页签切换方向：`"next"` → `Some(true)`，`"prev"` → `Some(false)`，其它 → `None`。
+///
+/// 命令（shell.html 的 `cycle_tab`）与事件（tab_keys.js 的 `web2app:cycle-tab`）共用同一份
+/// 方向判据，与 Electron 侧 `cycleTabDirection` / `nextActiveLabelAfterCycle` 对齐。
+pub(super) fn parse_cycle_direction(direction: &str) -> Option<bool> {
+    match direction {
+        "next" => Some(true),
+        "prev" => Some(false),
+        _ => None,
+    }
+}
+
+/// 计算切换后的激活位次（纯规则，首尾循环）。
+///
+/// `forward = true` 为下一个（`Ctrl+Tab`），`false` 为上一个（`Ctrl+Shift+Tab`）。
+/// 页签数 ≤ 1 或 `active` 越界时返回 `None`（调用方不动界面）；规则与 Electron
+/// `tab-order.ts::nextActiveLabelAfterCycle` 一致：`(i ± 1 + len) % len`。
+pub(super) fn cycle_tab_index(active: usize, len: usize, forward: bool) -> Option<usize> {
+    if len <= 1 || active >= len {
+        return None;
+    }
+    Some(if forward {
+        (active + 1) % len
+    } else {
+        (active + len - 1) % len
+    })
+}
+
 /// 一个 tab 的运行时信息。
 #[derive(Clone)]
 pub(crate) struct TabInfo {
@@ -87,6 +123,15 @@ pub(crate) const TAB_RETRY_EVENT: &str = "web2app:retry-bootstrap";
 /// 与 `src/tab_keys.js` 里的字面量逐字一致（静态守卫 `tab_close_shortcut_contract`）。
 /// payload 同样带一次性 token 防伪（app.listen 的 Event 不带发送窗口标识）。
 pub(crate) const TAB_CLOSE_EVENT: &str = "web2app:close-tab";
+
+/// tab 页面 Ctrl+Tab / Ctrl+Shift+Tab 触发的事件 → Rust 切换页签（`src/tab_keys.js`）。
+/// 与脚本字面量逐字一致（静态守卫 `tab_cycle_detach_contract`）。payload 同样带一次性 token。
+pub(crate) const TAB_CYCLE_EVENT: &str = "web2app:cycle-tab";
+
+/// 拖出页签后新建的独立窗口 label 前缀（`win-0` / `win-1` …）。
+/// 与 `tab-*` 区分：独立窗口不进入 `tabs` 列表（不显示在标签栏），但宿主显隐 / 退出时
+/// 由 [`TabManager::detached`] 一并管理（见 `tabs/window.rs::set_tabs_visible`）。
+pub(crate) const DETACHED_PREFIX: &str = "win-";
 
 /// tab 页面「真实网页文档已提交」事件名（`src/tab_doc_ready.js` → Rust）。
 /// 与脚本里的字面量逐字一致（静态守卫在 `contract_tests/capability_contract.rs`）。
@@ -161,4 +206,9 @@ pub(crate) struct TabManager {
     /// 只在进程内单次翻转，不做复位：bootstrap 失败时缓存永远写不进来，后续等待方靠
     /// 超时回落再起一轮（等价于旧行为），无需把标志还原。
     pub bootstrap_started: AtomicBool,
+    /// 拖出页签形成的独立窗口 label 列表（不属于 tabs 列表，但宿主隐藏到托盘 / 恢复 /
+    /// 退出时要一并显隐与销毁）。
+    pub detached: Mutex<Vec<String>>,
+    /// 独立窗口 label 自增计数器（`win-0` / `win-1` …）。
+    pub detached_counter: Mutex<usize>,
 }

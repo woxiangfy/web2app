@@ -143,17 +143,17 @@ fn close_adjacency_plan_matches_tab_order_rule() {
     assert_eq!(plan_active_after_close(1, 0, 1), (0, false));
 }
 
-/// 外部代理开关必须同时挂在宿主与 tab 两个 builder 上（少一个 → 多页签绕过外部代理，
-/// 见 create_host_window 的注释）。只统计 #[cfg(test)] 之前的生产代码段，避免本断言
-/// 自己的字符串被计入（自引用）。
+/// 外部代理开关必须同时挂在宿主、tab 与拖出独立窗口三个 builder 上（少一个 → 多页签
+/// 或独立窗口绕过外部代理，见 create_host_window 的注释）。只统计 #[cfg(test)] 之前的
+/// 生产代码段，避免本断言自己的字符串被计入（自引用）。
 #[test]
 fn external_proxy_args_on_both_host_and_tab_builders() {
     let full = TABS_PROD_SRC;
     let src = full.split("#[cfg(test)]").next().unwrap_or(full);
     assert_eq!(
         src.matches(".additional_browser_args(").count(),
-        2,
-        "宿主窗口与 tab 窗口必须各有一处 additional_browser_args"
+        3,
+        "宿主窗口、tab 窗口与拖出独立窗口必须各有一处 additional_browser_args"
     );
     assert!(src.contains("crate::config::build_proxy_args()"));
 }
@@ -176,5 +176,97 @@ fn first_tab_triggers_bootstrap_and_poll_keeps_start() {
     assert!(
         !src.contains("navigate_tab(&a, &l, None)"),
         "轮询回调必须原样保留弹窗落点 start，不能硬编码 None"
+    );
+}
+
+/// Ctrl+Tab / Ctrl+Shift+Tab 的切换位次纯规则（与 Electron `tab-order.ts::nextActiveLabelAfterCycle`
+/// 同一条：首尾循环）。2 个页签验不出循环，所以用 3 个页签 + 首尾边界钉住。
+#[test]
+fn cycle_tab_index_wraps_around_and_ignores_single_tab() {
+    // 3 个页签 [0,1,2]：next 依次 1 / 2 / 回绕 0；prev 依次 2 / 0 / 回绕 2。
+    assert_eq!(cycle_tab_index(0, 3, true), Some(1));
+    assert_eq!(cycle_tab_index(1, 3, true), Some(2));
+    assert_eq!(cycle_tab_index(2, 3, true), Some(0), "末位 next 回绕到首位");
+    assert_eq!(
+        cycle_tab_index(0, 3, false),
+        Some(2),
+        "首位 prev 回绕到末位"
+    );
+    assert_eq!(cycle_tab_index(1, 3, false), Some(0));
+    assert_eq!(cycle_tab_index(2, 3, false), Some(1));
+    // 2 个页签：两个方向都落到对方。
+    assert_eq!(cycle_tab_index(0, 2, true), Some(1));
+    assert_eq!(cycle_tab_index(1, 2, true), Some(0));
+    // 只有 1 个 / 空列表 / 越界索引：无可切换目标 ⇒ None（调用方不动界面）。
+    assert_eq!(cycle_tab_index(0, 1, true), None);
+    assert_eq!(cycle_tab_index(0, 0, true), None);
+    assert_eq!(cycle_tab_index(5, 3, true), None);
+}
+
+#[test]
+fn parse_cycle_direction_accepts_only_next_and_prev() {
+    assert_eq!(parse_cycle_direction("next"), Some(true));
+    assert_eq!(parse_cycle_direction("prev"), Some(false));
+    assert_eq!(parse_cycle_direction(""), None);
+    assert_eq!(parse_cycle_direction("nextt"), None);
+    assert_eq!(
+        parse_cycle_direction("NEXT"),
+        None,
+        "方向字面量与前端逐字一致，不做大小写宽容"
+    );
+}
+
+/// 拖出页签：首页固定位不可拖，其余页签可拖；前端不启动 + 后端拒绝两道成对。
+#[test]
+fn detach_rule_refuses_home_only() {
+    assert!(!is_detachable_index(0), "首页不可拖出");
+    assert!(is_detachable_index(1));
+    assert!(is_detachable_index(MAX_TABS - 1));
+}
+
+/// 拖出时当前地址是占位页 / 内部页 ⇒ 必须回落入口地址（否则独立窗口只显示空白占位页）。
+#[test]
+fn internal_tab_url_detection_covers_placeholder_and_splash() {
+    for u in [
+        "",
+        "   ",
+        "http://tauri.localhost/index.html",
+        "https://tauri.localhost/",
+        "tauri://localhost/index.html",
+        "splash://localhost/",
+        "http://splash.localhost/",
+        "https://splash.localhost/retry",
+        "about:blank",
+    ] {
+        assert!(is_internal_tab_url(u), "应判为内部/占位地址：{u}");
+    }
+    for u in [
+        "http://127.0.0.1:43210/page",
+        "https://example.com/a",
+        "https://tauri.localhost.evil.com/",
+    ] {
+        assert!(!is_internal_tab_url(u), "真实页面地址不得被误判：{u}");
+    }
+}
+
+#[test]
+fn clamp_window_pos_keeps_window_inside_monitor() {
+    // 1920×1080 屏幕，窗口 1100×650：左上角允许范围 x∈[0,820]、y∈[0,430]。
+    assert_eq!(
+        clamp_window_pos(-100.0, -50.0, 1100.0, 650.0, (0.0, 0.0, 1920.0, 1080.0)),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        clamp_window_pos(1800.0, 1000.0, 1100.0, 650.0, (0.0, 0.0, 1920.0, 1080.0)),
+        (820.0, 430.0)
+    );
+    assert_eq!(
+        clamp_window_pos(300.0, 200.0, 1100.0, 650.0, (0.0, 0.0, 1920.0, 1080.0)),
+        (300.0, 200.0)
+    );
+    // 窗口比显示器还大：只夹左上角，不产生 min > max 的非法区间。
+    assert_eq!(
+        clamp_window_pos(50.0, 50.0, 3000.0, 2000.0, (0.0, 0.0, 1920.0, 1080.0)),
+        (0.0, 0.0)
     );
 }

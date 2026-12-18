@@ -448,6 +448,136 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   tabs.activate(opener)
   await sleep(100)
 
+  // ---------- P16：F5 刷新 + Ctrl+滚轮缩放（页签模式，双壳对齐） ----------
+  // 验证三条真实路径：
+  //   ① 内容视图 F5（焦点在网页内）→ 刷新该内容视图；
+  //   ② 壳页面 F5（焦点在标签栏）→ 刷新**当前激活页签**，不是重载壳页面自己；
+  //   ③ 壳页面自己的 keydown（合成事件，双壳共用 shell.html 的 invoke("reload_tab") 通路）。
+  // 判据统一用「页面全局标记被重载清掉」，不能被 listenerCount 蒙混。
+  const f5BaseCount = tabs.count
+  const f5In = async () => {
+    // 给激活页签打标记；之后「标记被重载清掉」即证明刷新真的发生
+    await tabs.active!.view.webContents.executeJavaScript('window.__probeTabF5 = 1; true', true)
+  }
+  const markerGone = async (): Promise<boolean> => {
+    try {
+      return (
+        (await tabs.active!.view.webContents.executeJavaScript(
+          'typeof window.__probeTabF5',
+          true
+        )) === 'undefined'
+      )
+    } catch {
+      return false
+    }
+  }
+  const f5View = await tabs.spawnTab(base + '/plain.html')
+  await sleep(250)
+  await f5In()
+  tabs.active!.view.webContents.focus()
+  tabs.active!.view.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F5' })
+  const reloadedByViewF5 = await waitUntil(markerGone, 3000)
+  p.check(
+    'P16 F5（焦点在网页内）刷新当前页签内容',
+    !!f5View && reloadedByViewF5,
+    `label=${f5View} count=${tabs.count}`
+  )
+  if (f5View) tabs.closeTab(f5View)
+  await sleep(100)
+
+  const f5Shell = await tabs.spawnTab(base + '/plain.html')
+  await sleep(250)
+  await f5In()
+  win.webContents.focus()
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F5' })
+  const reloadedByShellF5 = await waitUntil(markerGone, 3000)
+  p.check(
+    'P16 F5（焦点在标签栏）刷新当前激活页签（而不是壳页面）',
+    !!f5Shell && reloadedByShellF5 && tabs.active?.label === f5Shell,
+    `label=${f5Shell} active=${tabs.active?.label}`
+  )
+
+  // ③ 壳页面自己的 keydown（不走 before-input-event）→ 唯一会响的是 shell.html 的 F5 处理器
+  //    → invoke("reload_tab") → tabs:reload_tab → reloadActive()（双壳共用文件在此真跑一次）。
+  await f5In()
+  await win.webContents.executeJavaScript(
+    `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })); true`,
+    true
+  )
+  const reloadedByShellHandler = await waitUntil(markerGone, 3000)
+  p.check(
+    'P16 壳页面 keydown（F5）经 invoke("reload_tab") 刷新当前激活页签',
+    reloadedByShellHandler,
+    `active=${tabs.active?.label}`
+  )
+
+  // Ctrl+滚轮缩放（内容视图）：一次滚轮 → 一档（去重后），且只影响本页签（isolated）。
+  const zoomTabA = tabs.active!
+  const levelA0 = zoomTabA.view.webContents.getZoomLevel()
+  const otherWc =
+    children().find((v) => v.webContents.id !== zoomTabA.view.webContents.id)?.webContents ?? null
+  const otherLevelBefore = otherWc ? otherWc.getZoomLevel() : null
+  const shellLevelBefore = win.webContents.getZoomLevel()
+  const wheelOn = (wc: Electron.WebContents, ticks: number) =>
+    wc.sendInputEvent({
+      type: 'mouseWheel',
+      x: 100,
+      y: 100,
+      modifiers: ['control'],
+      deltaY: ticks * 120,
+      deltaX: 0,
+      wheelTicksY: ticks,
+      wheelTicksX: 0,
+    })
+  wheelOn(zoomTabA.view.webContents, 1)
+  const zoomedIn = await waitUntil(
+    async () => zoomTabA.view.webContents.getZoomLevel() > levelA0,
+    2000
+  )
+  p.check(
+    'P16 Ctrl+滚轮（焦点在网页内）页签内容放大一档',
+    zoomedIn &&
+      Math.abs(zoomTabA.view.webContents.getZoomLevel() - levelA0 - 0.5) < 0.001,
+    `before=${levelA0} after=${zoomTabA.view.webContents.getZoomLevel()}`
+  )
+  const otherLevelAfter = otherWc ? otherWc.getZoomLevel() : null
+  p.check(
+    'P16 缩放按页签隔离：其它页签与壳页面（标签栏）的缩放不变',
+    (otherLevelBefore === null ||
+      (otherLevelAfter !== null && Math.abs(otherLevelAfter - otherLevelBefore) < 0.001)) &&
+      Math.abs(win.webContents.getZoomLevel() - shellLevelBefore) < 0.001,
+    `otherBefore=${otherLevelBefore} otherAfter=${otherLevelAfter} shell=${win.webContents.getZoomLevel()}`
+  )
+  await sleep(80) // 让过去重窗口（30ms）
+  wheelOn(zoomTabA.view.webContents, -1)
+  const zoomedBack = await waitUntil(
+    async () => Math.abs(zoomTabA.view.webContents.getZoomLevel() - levelA0) < 0.001,
+    2000
+  )
+  p.check(
+    'P16 Ctrl+滚轮反方向缩小回到原档位',
+    zoomedBack,
+    `now=${zoomTabA.view.webContents.getZoomLevel()}`
+  )
+  zoomTabA.view.webContents.setZoomLevel(levelA0) // 复原，避免影响后续断言
+  // 壳页面 Ctrl+滚轮不应缩放标签栏（壳不挂 attachZoomShortcut；Electron 也不会自动缩放）。
+  wheelOn(win.webContents, 1)
+  await sleep(200)
+  p.check(
+    'P16 Ctrl+滚轮在标签栏上不缩放壳页面（缩放只作用于网页内容）',
+    Math.abs(win.webContents.getZoomLevel() - shellLevelBefore) < 0.001,
+    `shell=${win.webContents.getZoomLevel()}`
+  )
+  if (f5Shell) tabs.closeTab(f5Shell)
+  await sleep(100)
+  tabs.activate(opener)
+  await sleep(100)
+  p.check(
+    'P16 收尾：页签数回到基线并回到 opener',
+    tabs.count === f5BaseCount && tabs.active?.label === opener,
+    `count=${tabs.count} active=${tabs.active?.label}`
+  )
+
   // ---------- P14：下载页签自动关闭（对齐浏览器 target="_blank" 下载行为） ----------
   // 用户场景：站点里点一下 → 自动开新页签去下载；浏览器在下载开始后把那个空页签关掉、
   // 回到点击时的页面。判据成对：
@@ -614,6 +744,95 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   ctx.closeSettingsWindow()
   const gearClosed = await waitUntil(async () => !ctx.getSettingsWindow(), 4000)
   p.check('设置按钮链路收尾：设置窗可关闭', gearClosed, '4s 内未关闭')
+
+  // ---------- 标签栏「最大化 / 还原」按钮（最小化与关闭之间） ----------
+  // 成对判据：位置（夹在最小化与关闭之间）+ 行为（真的驱动原生窗口最大化 / 还原）
+  // + 状态同步（壳页面图标/提示 + 内容视图随宿主客户区重排）。
+  const maxGeomJson = (await win.webContents.executeJavaScript(
+    `(() => {
+       const mn = document.getElementById('min'), mx = document.getElementById('max'), cl = document.getElementById('closeHost');
+       if (!mn || !mx || !cl) return JSON.stringify({ found: false });
+       const a = mn.getBoundingClientRect(), b = mx.getBoundingClientRect(), c = cl.getBoundingClientRect();
+       return JSON.stringify({
+         found: true,
+         minRight: +a.right.toFixed(1), maxLeft: +b.left.toFixed(1),
+         maxRight: +b.right.toFixed(1), closeLeft: +c.left.toFixed(1),
+         hasMaxIcon: !!mx.querySelector('.ico-max'), hasRestoreIcon: !!mx.querySelector('.ico-restore'),
+       });
+     })()`,
+    true
+  )) as string
+  const maxGeom = JSON.parse(maxGeomJson) as {
+    found: boolean
+    minRight?: number
+    maxLeft?: number
+    maxRight?: number
+    closeLeft?: number
+    hasMaxIcon?: boolean
+    hasRestoreIcon?: boolean
+  }
+  p.check(
+    '标签栏有「最大化」按钮，位于最小化与关闭之间（且带两枚状态图标）',
+    maxGeom.found &&
+      (maxGeom.minRight ?? 0) <= (maxGeom.maxLeft ?? 0) + 1 &&
+      (maxGeom.maxRight ?? 0) <= (maxGeom.closeLeft ?? 0) + 1 &&
+      maxGeom.hasMaxIcon === true &&
+      maxGeom.hasRestoreIcon === true,
+    maxGeomJson
+  )
+  const maxBtnState = (): Promise<{ cls: boolean; tip: string }> =>
+    win.webContents
+      .executeJavaScript(
+        `(() => { const b = document.getElementById('max'); return JSON.stringify({ cls: b.classList.contains('is-max'), tip: b.dataset.tip }); })()`,
+        true
+      )
+      .then((s) => JSON.parse(s as string))
+  const viewMatchesContent = (): boolean => {
+    const b = contentBounds()
+    const g = tabs.active?.view.getBounds()
+    return !!g && g.x === b.x && g.y === b.y && g.width === b.width && g.height === b.height
+  }
+  await win.webContents.executeJavaScript(`document.getElementById('max').click(); true`, true)
+  const maxOn = await waitUntil(async () => {
+    if (!win.isMaximized()) return false
+    const s = await maxBtnState()
+    return s.cls === true && s.tip === '还原'
+  }, 3000)
+  p.check(
+    '点最大化按钮 → 宿主窗口最大化，按钮切到「还原」态（图标/提示同步）',
+    maxOn && win.isMaximized(),
+    `isMaximized=${win.isMaximized()} 按钮=${JSON.stringify(await maxBtnState())}`
+  )
+  // 最大化态 Electron 的 getContentBounds() 与子视图可占高度在 Windows 上可能差 1px
+  // （DIP 取整 / 子视图按父盒夹取），所以这里只判「确实按新内容区重排」：宽度精确、高度 ±1。
+  const viewMaximizedFollowsContent = (): boolean => {
+    const b = contentBounds()
+    const g = tabs.active?.view.getBounds()
+    return (
+      !!g &&
+      g.x === b.x &&
+      g.y === b.y &&
+      g.width === b.width &&
+      Math.abs(g.height - b.height) <= 1
+    )
+  }
+  const maxLayoutOk = await waitUntil(async () => viewMaximizedFollowsContent(), 2000)
+  p.check('最大化后内容视图随宿主内容区重排（bounds 对齐）', maxLayoutOk,
+    `view=${JSON.stringify(tabs.active?.view.getBounds())} 期望=${JSON.stringify(contentBounds())}`)
+  await win.webContents.executeJavaScript(`document.getElementById('max').click(); true`, true)
+  const maxOff = await waitUntil(async () => {
+    if (win.isMaximized()) return false
+    const s = await maxBtnState()
+    return s.cls === false && s.tip === '最大化'
+  }, 3000)
+  p.check(
+    '再点最大化按钮 → 宿主窗口还原，按钮切回「最大化」态',
+    maxOff && !win.isMaximized(),
+    `isMaximized=${win.isMaximized()} 按钮=${JSON.stringify(await maxBtnState())}`
+  )
+  const backLayoutOk = await waitUntil(async () => viewMatchesContent(), 2000)
+  p.check('还原后内容视图与新内容区对齐', backLayoutOk,
+    `view=${JSON.stringify(tabs.active?.view.getBounds())} 期望=${JSON.stringify(contentBounds())}`)
 
   // ---------- P11：特权命令 sender 校验（内容视图发 close_host 必须被拒） ----------
   // 生产内容视图（spawnTab）刻意不挂 preload，远程页面连 ipcRenderer 都碰不到；这里用
@@ -783,6 +1002,125 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   }, 4000)
   p.check('P13 页签模式：表单后插入不点击也自动填充', pwdLate, '4s 内未填充')
   rmSync(pwdFile, { force: true })
+
+  // ---------- P17：Ctrl+Tab 切换页签 + 拖出页签成独立窗口（首页不可拖） ----------
+  // 双壳同名契约：shell.html 的 invoke("cycle_tab" / "detach_tab")；Electron 真实按键
+  // 走 before-input-event（内容视图 + 壳页面两条焦点路径），合成 keydown 直达 shell.html。
+  const p17Base = tabs.count
+  const p17a = await tabs.spawnTab(`${base}/plain.html`)
+  const p17b = await tabs.spawnTab(`${base}/tabs-b.html`)
+  p.check(
+    'P17 前提：两个临时页签创建成功（a 在前、b 在后且激活 b）',
+    !!p17a && !!p17b && tabs.count === p17Base + 2 && tabs.active?.label === p17b,
+    `a=${p17a} b=${p17b} count=${tabs.count} active=${tabs.active?.label}`
+  )
+  const ctrlTab = (wc: Electron.WebContents, shift = false) =>
+    wc.sendInputEvent({
+      type: 'keyDown',
+      keyCode: 'Tab',
+      modifiers: shift ? ['control', 'shift'] : ['control'],
+    })
+  // ① 焦点在网页里（内容视图 before-input-event 通路）
+  tabs.activate(p17a!)
+  tabs.active!.view.webContents.focus()
+  ctrlTab(tabs.active!.view.webContents)
+  const cycleNext = await waitUntil(async () => tabs.active?.label === p17b, 2000)
+  p.check(
+    'P17 Ctrl+Tab（焦点在网页内）切到下一个页签',
+    cycleNext && tabs.active?.label === p17b,
+    `active=${tabs.active?.label}`
+  )
+  ctrlTab(tabs.active!.view.webContents, true)
+  const cyclePrev = await waitUntil(async () => tabs.active?.label === p17a, 2000)
+  p.check(
+    'P17 Ctrl+Shift+Tab（焦点在网页内）切回上一个页签',
+    cyclePrev && tabs.active?.label === p17a,
+    `active=${tabs.active?.label}`
+  )
+  // ② 焦点在标签栏（壳页面 before-input-event 通路）
+  win.webContents.focus()
+  ctrlTab(win.webContents)
+  const cycleShell = await waitUntil(async () => tabs.active?.label === p17b, 2000)
+  p.check(
+    'P17 Ctrl+Tab（焦点在标签栏）同样切到下一个页签',
+    cycleShell && tabs.active?.label === p17b,
+    `active=${tabs.active?.label}`
+  )
+  // ③ 壳页面自己的 keydown（双壳共用 shell.html 的 invoke("cycle_tab") 通路）：
+  //    从 b 按 next 应回绕到列表首位（首页），再按 prev 回到 b。
+  await sleep(250)
+  await win.webContents.executeJavaScript(
+    `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, bubbles: true })); true`,
+    true
+  )
+  const wrapped = await waitUntil(async () => tabs.active?.label === home, 2000)
+  p.check(
+    'P17 壳页面 keydown（Ctrl+Tab）经 invoke("cycle_tab") 切换且首尾循环（末位→首位）',
+    wrapped && tabs.active?.label === home,
+    `active=${tabs.active?.label} 期望=${home}`
+  )
+  await sleep(100)
+  await win.webContents.executeJavaScript(
+    `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, shiftKey: true, bubbles: true })); true`,
+    true
+  )
+  const wrappedBack = await waitUntil(async () => tabs.active?.label === p17b, 2000)
+  p.check(
+    'P17 壳页面 keydown（Ctrl+Shift+Tab）反向切换（首位→末位）',
+    wrappedBack && tabs.active?.label === p17b,
+    `active=${tabs.active?.label} 期望=${p17b}`
+  )
+  // ④ 首页不允许拖出：后端 detachTab 拒绝，集合与激活态都不动。
+  const homeDetach = tabs.detachTab(home)
+  p.check(
+    'P17 首页页签拒绝拖出（detachTab 返回 false，集合 / 激活不变）',
+    homeDetach === false && tabs.count === p17Base + 2 && tabs.active?.label === p17b,
+    `ret=${homeDetach} count=${tabs.count} active=${tabs.active?.label}`
+  )
+  // ⑤ 非首页页签拖出 → 新独立窗口出现、页签从列表移除、激活落到相邻页签。
+  tabs.activate(p17a!)
+  await sleep(100)
+  const winIdsBefore = new Set(BrowserWindow.getAllWindows().map((w) => w.id))
+  const detachOk = tabs.detachTab(p17a!, 200, 160)
+  const dw = BrowserWindow.getAllWindows().find((w) => !winIdsBefore.has(w.id)) ?? null
+  p.check(
+    'P17 拖出非首页页签：detachTab 返回 true、旧页签移除、激活落到相邻页签',
+    detachOk && tabs.count === p17Base + 1 && tabs.active?.label === p17b && !!dw,
+    `ret=${detachOk} count=${tabs.count} active=${tabs.active?.label} 新窗=${!!dw}`
+  )
+  // 新窗口必须真的加载了该页签的 URL，且单窗口 preload 的桥（window.web2app）可用
+  // —— 证明独立窗口被 bootstrap 信任（isDetachedHost），自绘标题栏按钮不会全哑。
+  const detachedLoaded = dw
+    ? await waitUntil(async () => {
+        try {
+          const url = dw.webContents.getURL()
+          if (!url.startsWith(base)) return false
+          const bridge = await dw.webContents.executeJavaScript('typeof window.web2app', true)
+          return bridge === 'object'
+        } catch {
+          return false
+        }
+      }, 5000)
+    : false
+  p.check(
+    'P17 独立窗口加载被拖出的页面且注入桥可用（window.web2app 就绪）',
+    detachedLoaded,
+    dw ? `url=${dw.webContents.getURL()}` : '未找到新窗口'
+  )
+  // 收尾：关掉独立窗口与剩余临时页签，页签数回到基线。
+  try {
+    dw?.destroy()
+  } catch {
+    /* ignore */
+  }
+  await sleep(200)
+  if (p17b) tabs.closeTab(p17b)
+  await sleep(100)
+  p.check(
+    'P17 收尾：独立窗口关闭、临时页签清理、页签数回到基线',
+    tabs.count === p17Base,
+    `count=${tabs.count} 基线=${p17Base}`
+  )
 
   // ---------- 汇总 ----------
   const failed = p.results.filter((r) => !r.ok)

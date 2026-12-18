@@ -7,7 +7,7 @@
  *   3. protocol.registerSchemesAsPrivileged —— 必须早于 app ready
  *   4. requestSingleInstanceLock() —— 单实例锁文件落在 userData 下，故在第 1 步之后
  */
-import { app, BrowserWindow, protocol } from 'electron'
+import { app, BrowserWindow, protocol, screen } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -81,8 +81,11 @@ import { planToggle } from './window-toggle'
 import {
   attachCloseTabShortcut,
   attachContextMenu,
+  attachCycleTabShortcut,
   attachDevtools,
   attachDownload,
+  attachReloadShortcut,
+  attachZoomShortcut,
   cleanPendingDownloads,
   devtoolsEnabled,
 } from './page-behavior'
@@ -345,6 +348,93 @@ let mainWindow: BrowserWindow | null = null
 let tabManager: TabManager | null = null
 
 /**
+ * 从页签拖出的独立窗口（多页签模式）。这些窗口复用单窗口 preload（自绘标题栏 / 加载层），
+ * 因此需要与主窗同等信任 bootstrap / 窗口按钮命令（见 app-ipc.ts 的 isDetachedHost）。
+ */
+const detachedWindows = new Set<BrowserWindow>()
+
+function isDetachedHost(webContentsId: number): boolean {
+  for (const w of detachedWindows) {
+    if (!w.isDestroyed() && w.webContents.id === webContentsId) return true
+  }
+  return false
+}
+
+/** 拖出窗口的默认尺寸（与单窗口 DEFAULT_W / DEFAULT_H 一致）。 */
+const DETACHED_W = 1100
+const DETACHED_H = 650
+
+/**
+ * 拖出窗口落点：以松手处屏幕坐标偏左上（让光标落在新窗口标题栏附近），并夹进包含该
+ * 落点的显示器工作区，避免窗口跑到屏幕外（对齐 Tauri `detached_window_pos`）。
+ */
+function detachedPosition(
+  x: number | undefined,
+  y: number | undefined
+): { x: number; y: number } | undefined {
+  if (x === undefined || y === undefined) return undefined
+  const area = screen.getDisplayNearestPoint({ x: Math.round(x), y: Math.round(y) }).workArea
+  const px = Math.round(x - 120)
+  const py = Math.round(y - 16)
+  return {
+    x: Math.min(Math.max(px, area.x), area.x + Math.max(0, area.width - DETACHED_W)),
+    y: Math.min(Math.max(py, area.y), area.y + Math.max(0, area.height - DETACHED_H)),
+  }
+}
+
+/**
+ * 创建「页签拖出」的独立窗口（单窗口形态：preload.js 注入自绘标题栏 / 加载层，
+ * 新窗口请求按单窗口语义原地导航）。返回 null 表示创建失败（调用方保留原页签）。
+ */
+function createDetachedWindow(info: {
+  url: string
+  title: string
+  x?: number
+  y?: number
+}): BrowserWindow | null {
+  try {
+    const pos = detachedPosition(info.x, info.y)
+    const win = new BrowserWindow({
+      width: DETACHED_W,
+      height: DETACHED_H,
+      ...(pos ? { x: pos.x, y: pos.y } : {}),
+      title: cfg.title,
+      minWidth: 400,
+      minHeight: 300,
+      frame: false,
+      backgroundColor: SPLASH_BG,
+      show: false,
+      webPreferences: {
+        preload: join(__dirname, '..', 'renderer', 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
+      },
+    })
+    detachedWindows.add(win)
+    win.on('closed', () => detachedWindows.delete(win))
+    // 与主窗一致：标题固定为配置里的 title，不跟随 document.title。
+    win.on('page-title-updated', (e) => e.preventDefault())
+    registerWindowOpenHandler(win)
+    win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return
+      const detail = navFailText(url, desc, code, DEBUG)
+      console.error(`[web2app] 独立窗口加载失败：${detail}`)
+      win.webContents.send('web2app:overlay', { kind: 'fail', title: '加载失败', detail })
+    })
+    win.once('ready-to-show', () => win.show())
+    void win.loadURL(info.url).catch((e: unknown) => {
+      console.warn(`[web2app] 独立窗口 loadURL 被拒绝：${(e as Error).message}`)
+    })
+    return win
+  } catch (e) {
+    console.error(`[web2app] 创建独立窗口失败：${(e as Error).message}`)
+    return null
+  }
+}
+
+/**
  * 内容页 sender 判据（账号密码 IPC 用）：单窗口模式 = 主窗 webContents；
  * 页签模式 = 任一页签内容视图。子框架 / 壳 / 设置窗 / 悬浮球一律不认。
  *
@@ -354,6 +444,7 @@ let tabManager: TabManager | null = null
 function isContentSender(id: number): boolean {
   const w = mainWindow
   if (w && !w.isDestroyed() && w.webContents.id === id) return true
+  if (isDetachedHost(id)) return true
   return tabManager?.ownsWebContents(id) ?? false
 }
 
@@ -596,10 +687,26 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
         debug: DEBUG,
         openSettings: () => openSettings(),
       }),
+      // 拖出页签 → 独立窗口（单窗口形态）。返回 null 表示创建失败，TabManager 保留原页签。
+      onDetach: (info) => createDetachedWindow(info) !== null,
     })
 
     // 窗口 resize → 重排全部视图 bounds
     win.on('resize', () => tabManager?.relayout())
+
+    // 最大化 / 还原（按钮之外的 Win+↑、双击拖拽区等入口）：把状态推给壳页面切换按钮图标。
+    // 首帧由壳页面 invoke("is_host_maximized") 取初值（此刻壳可能还没加载完，推送会落空）。
+    const pushMaxToShell = (): void => {
+      if (win.isDestroyed()) return
+      void win.webContents
+        .executeJavaScript(
+          `try{window.__web2appTabs&&window.__web2appTabs.setMaximized(${win.isMaximized()});}catch(e){}`,
+          true
+        )
+        .catch(() => {})
+    }
+    win.on('maximize', pushMaxToShell)
+    win.on('unmaximize', pushMaxToShell)
 
     // M5 快捷键：焦点在**标签栏（壳页面）**时 Ctrl+W 也要关当前页签。
     // ⚠️ 壳页面 shell.html 自己也挂了一份同样的 keydown（Tauri 侧只有那条通路，双壳共用该文件），
@@ -611,6 +718,17 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
       // 首页那一签不可关（isPinnedHome）—— 由 closeTab 拒绝，这里不重复判定。
       if (tabManager && active) tabManager.closeTab(active.label)
     })
+    // F5：焦点在标签栏（壳页面）时刷新**当前激活页签**，而不是重载壳页面自己。
+    // 内容视图里的 F5 由 tab-spawn.ts 逐视图挂；壳页面不挂缩放（标签栏不缩放）。
+    attachReloadShortcut(win.webContents, () => {
+      tabManager?.reloadActive()
+    })
+    // Ctrl+Tab / Ctrl+Shift+Tab：焦点在标签栏（壳页面）时切换页签；内容视图里的由
+    // tab-spawn.ts 逐视图挂。壳页面 keydown 里也有一条（Tauri 侧只有那条通路），
+    // 这里 `before-input-event` 的 preventDefault 会阻止它再派发到页面，不会双触发。
+    attachCycleTabShortcut(win.webContents, (direction) => {
+      tabManager?.cycleActive(direction)
+    })
   }
 
   // ---------- M4 页面行为：F12 / 右键菜单 ----------
@@ -620,6 +738,11 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
   if (!TABS_MODE) {
     attachDevtools(win.webContents, devtoolsEnabled(app.isPackaged, cfg.debug))
     attachContextMenu(win.webContents, openSettings)
+    // F5 刷新 + Ctrl+滚轮缩放（单窗口模式页面就在主窗 webContents 里）。
+    attachReloadShortcut(win.webContents, () => {
+      win.webContents.reload()
+    })
+    attachZoomShortcut(win.webContents)
   }
 
   return win
@@ -851,6 +974,7 @@ if (!gotLock) {
       proxyHttp: cfg.proxy_http,
       proxyHttps: cfg.proxy_https,
       isContentSender,
+      isDetachedHost,
       credentials,
     })
     registerSettingsIpc({
@@ -871,7 +995,16 @@ if (!gotLock) {
             credentials.clear()
           },
           reloadContentPages: () => {
-            if (TABS_MODE) return tabManager?.reloadAll() ?? 0
+            if (TABS_MODE) {
+              let n = tabManager?.reloadAll() ?? 0
+              // 拖出的独立窗口同样是内容页，清完浏览数据也要重载（否则 DOM 里还留着登录态）
+              for (const w of detachedWindows) {
+                if (w.isDestroyed()) continue
+                w.webContents.reload()
+                n++
+              }
+              return n
+            }
             const w = mainWindow
             if (!w || w.isDestroyed()) return 0
             w.webContents.reload()
@@ -1094,5 +1227,14 @@ if (!gotLock) {
     nav.stopActiveSidecar()
     // 多页签：显式回收所有内容视图（官方明示视图不随窗口销毁自动回收）
     tabManager?.destroyAllTabs()
+    // 拖出的独立窗口随退出一起关闭（app.quit() 本会关窗，这里显式收掉避免残留引用）
+    for (const w of [...detachedWindows]) {
+      try {
+        if (!w.isDestroyed()) w.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+    detachedWindows.clear()
   })
 }

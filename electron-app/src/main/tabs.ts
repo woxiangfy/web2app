@@ -23,9 +23,17 @@
  * `tab-order.ts::isPinnedHome`，与 Tauri `tabs.rs::is_home_index` 同一口径。
  */
 import { WebContentsView, type BrowserWindow } from 'electron'
+import { isInternalUrl } from './nav-text'
 // 页签的纯顺序 / 归属规则（关闭后的邻接选择、首页判定）抽在无 Electron 依赖的 tab-order.ts
 // 里，可直接 node:test 钉住（tabs.ts 顶层 import electron，node 下加载必炸）。
-import { isPinnedHome, nextActiveLabelAfterClose, shouldCloseTabAfterDownload } from './tab-order'
+import {
+  canDetachTab,
+  isPinnedHome,
+  nextActiveLabelAfterClose,
+  nextActiveLabelAfterCycle,
+  shouldCloseTabAfterDownload,
+  type TabCycleDirection,
+} from './tab-order'
 
 /** 标签栏高度（逻辑像素）。与 shell.html 的 `--bar-h`、Tauri 的 `TAB_BAR_HEIGHT` 一致，勿改。 */
 export const TAB_BAR_HEIGHT = 38
@@ -99,6 +107,11 @@ export interface TabsOptions {
    */
   onSpawn: (view: WebContentsView, label: string, url?: string) => Promise<void> | void
   /**
+   * 拖出页签时的回调：index.ts 在这里创建独立窗口（单窗口形态 preload.js）并返回是否成功。
+   * 返回 true 后 TabManager 才会把该页签从集合移除（先建新窗成功、再关旧页签）。
+   */
+  onDetach?: (info: { url: string; title: string; x?: number; y?: number }) => boolean
+  /**
    * 内容页 preload 的绝对路径（`out/renderer/tab-preload.js`，由 index.ts 经 `paths.ts`
    * 的 `preloadPath()` 解析）。
    *
@@ -112,6 +125,8 @@ export interface TabsOptions {
 export class TabManager {
   private readonly host: BrowserWindow
   private readonly onSpawn: TabsOptions['onSpawn']
+  /** 拖出页签时的回调（index.ts 建独立窗口）；undefined = 不支持拖出。 */
+  private readonly onDetach: TabsOptions['onDetach']
   /** 内容页最小 preload（注入 `window.web2appExtra`）；undefined = 不注入。 */
   private readonly tabPreload: string | undefined
   /** 页签按创建顺序保存；`active` 用 Map 值而非数组下标，避免「删中间页签」时全体错位。 */
@@ -159,6 +174,7 @@ export class TabManager {
   constructor(opts: TabsOptions) {
     this.host = opts.host
     this.onSpawn = opts.onSpawn
+    this.onDetach = opts.onDetach
     this.tabPreload = opts.tabPreload
   }
 
@@ -350,6 +366,84 @@ export class TabManager {
   }
 
   /**
+   * Ctrl+Tab / Ctrl+Shift+Tab：按方向循环切换页签（首尾相接，浏览器惯例）。
+   *
+   * 纯顺序规则在 `tab-order.ts::nextActiveLabelAfterCycle`（与 Tauri `cycle_tab_index`
+   * 同一条）。只有一个页签 / 没有页签时返回 false（什么都不做，不抛错）。
+   */
+  cycleActive(direction: TabCycleDirection): boolean {
+    const next = nextActiveLabelAfterCycle([...this.tabs.keys()], this.activeLabel, direction)
+    if (!next) return false
+    this.activate(next)
+    return true
+  }
+
+  /**
+   * 把指定页签**拖出**为独立窗口；成功返回 true（页签已从本窗口移除）。
+   *
+   * 顺序与 Tauri `detach_tab_inner` 一致：**先建新窗成功、再移除旧页签** ——
+   * `onDetach` 返回 false / 抛错时原页签保持不动（不留「旧页签关了、新窗没出来」）。
+   *
+   * 首页（`canDetachTab` 拒绝）不可拖出；当前地址仍是内部页（占位页 / about:）时拒绝
+   * （Tauri 侧回落到缓存入口地址，Electron 侧页签内容视图不缓存入口地址，直接拒绝）。
+   */
+  detachTab(label: string, x?: number, y?: number): boolean {
+    const tab = this.tabs.get(label)
+    if (!tab) return false
+    const labelsBefore = [...this.tabs.keys()]
+    if (!canDetachTab(labelsBefore, label)) {
+      console.warn(`[web2app] 拒绝拖出首页页签（固定第一位、不可拖）：${label}`)
+      return false
+    }
+    if (!this.onDetach) return false
+    const url = tab.view.webContents.getURL()
+    if (isInternalUrl(url)) {
+      console.warn(`[web2app] 拒绝拖出尚未加载完成的页签（内部地址）：${label}`)
+      return false
+    }
+    const wasActive = this.activeLabel === label
+    const removedIndex = labelsBefore.indexOf(label)
+    let ok = false
+    try {
+      ok = this.onDetach({
+        url,
+        title: tab.title,
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
+      })
+    } catch (e) {
+      console.error(`[web2app] 创建独立窗口失败：${(e as Error).message}`)
+      ok = false
+    }
+    if (!ok) return false
+
+    this.tabs.delete(label)
+    for (const [id, rec] of [...this.hiddenPopups]) {
+      if (rec.tabLabel === label) this.releaseHiddenPopup(id)
+    }
+    try {
+      this.host.contentView.removeChildView(tab.view)
+      tab.view.webContents.close()
+    } catch {
+      /* close 幂等 */
+    }
+
+    if (this.tabs.size === 0) {
+      // 首页不可拖出 ⇒ 正常运行期走不到；兜住「集合异常为空」的非正常态。
+      this.activeLabel = null
+      this.host.close()
+      return true
+    }
+    if (wasActive) {
+      const next = nextActiveLabelAfterClose(labelsBefore, removedIndex)
+      if (next) this.activate(next)
+    } else {
+      this.pushToShell()
+    }
+    return true
+  }
+
+  /**
    * 标记页签已提交过文档（`tab-spawn.ts` 的 `did-navigate` 钩子调用）。
    * 下载响应不提交文档，故「只为下载而开」的页签永远是未提交状态。
    */
@@ -531,6 +625,19 @@ export class TabManager {
       n++
     }
     return n
+  }
+
+  /**
+   * 重新加载**当前激活**页签（F5 / 壳页面 `reload_tab` 共用），返回是否真的触发。
+   *
+   * 只刷当前页签：F5 语义是「刷新我正在看的这一页」，不是刷新全部（设置页「清除全部」
+   * 才用 `reloadAll()`）。没有激活页签 / 视图已销毁时返回 false（不抛错）。
+   */
+  reloadActive(): boolean {
+    const t = this.active
+    if (!t || t.view.webContents.isDestroyed()) return false
+    t.view.webContents.reload()
+    return true
   }
 
   /** 销毁全部页签（宿主退出前显式 close，官方明示视图不随窗口销毁自动回收）。 */

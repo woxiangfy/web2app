@@ -27,6 +27,39 @@ export function isPinnedHome(labels: readonly string[], label: string): boolean 
   return labels.length > 0 && labels[0] === label
 }
 
+/** 页签切换方向：`next` = Ctrl+Tab，`prev` = Ctrl+Shift+Tab。 */
+export type TabCycleDirection = 'next' | 'prev'
+
+/**
+ * Ctrl+Tab / Ctrl+Shift+Tab 切换后的目标页签 label（首尾循环）。
+ *
+ * 与 Tauri `tabs/state.rs::cycle_tab_index` 同一条规则：`(i ± 1 + len) % len`。
+ * 页签数 ≤ 1 返回 null（无可切换目标，调用方不动界面）；`activeLabel` 不在列表里时
+ * 回落到第一个页签（集合刚重建等边界态）。
+ */
+export function nextActiveLabelAfterCycle(
+  labels: readonly string[],
+  activeLabel: string | null,
+  direction: TabCycleDirection,
+): string | null {
+  if (labels.length <= 1) return null
+  const i = activeLabel === null ? -1 : labels.indexOf(activeLabel)
+  if (i < 0) return labels[0]
+  const next =
+    direction === 'next' ? (i + 1) % labels.length : (i - 1 + labels.length) % labels.length
+  return labels[next]
+}
+
+/**
+ * 该页签是否允许被「拖出」成独立窗口。
+ *
+ * 首页（固定第一位）不可拖出（前端不启动拖拽 + 后端 `detachTab` 拒绝，两道成对）；
+ * 不存在的 label 同样返回 false。规则本体仍只有 `isPinnedHome` 一份。
+ */
+export function canDetachTab(labels: readonly string[], label: string): boolean {
+  return labels.includes(label) && !isPinnedHome(labels, label)
+}
+
 /**
  * 下载开始后，发起下载的页签是否应**自动关闭**。
  *

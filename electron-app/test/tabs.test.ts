@@ -9,7 +9,13 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isPinnedHome, nextActiveLabelAfterClose, shouldCloseTabAfterDownload } from '../src/main/tab-order.ts'
+import {
+  canDetachTab,
+  isPinnedHome,
+  nextActiveLabelAfterClose,
+  nextActiveLabelAfterCycle,
+  shouldCloseTabAfterDownload,
+} from '../src/main/tab-order.ts'
 
 test('首页 = 列表第一项：只有首位是首页', () => {
   // 首页固定第一位（tab-order.ts::isPinnedHome）—— 与 Tauri tabs.rs::is_home_index 同口径。
@@ -69,4 +75,33 @@ test('下载后自动关页签：只有「从未提交文档」的页签才关�
   assert.equal(shouldCloseTabAfterDownload(false), true)
   // 已加载页面的页签：页面里点下载时浏览器保留该页签 —— 关掉会把用户正在看的页面弄丢。
   assert.equal(shouldCloseTabAfterDownload(true), false)
+})
+
+test('Ctrl+Tab / Ctrl+Shift+Tab：首尾循环，与 Tauri cycle_tab_index 同一条', () => {
+  const labels = ['home', 'b', 'c']
+  // Ctrl+Tab（next）
+  assert.equal(nextActiveLabelAfterCycle(labels, 'home', 'next'), 'b')
+  assert.equal(nextActiveLabelAfterCycle(labels, 'b', 'next'), 'c')
+  assert.equal(nextActiveLabelAfterCycle(labels, 'c', 'next'), 'home', '末位 next 回绕到首位')
+  // Ctrl+Shift+Tab（prev）
+  assert.equal(nextActiveLabelAfterCycle(labels, 'home', 'prev'), 'c', '首位 prev 回绕到末位')
+  assert.equal(nextActiveLabelAfterCycle(labels, 'c', 'prev'), 'b')
+  assert.equal(nextActiveLabelAfterCycle(labels, 'b', 'prev'), 'home')
+})
+
+test('Ctrl+Tab：页签数 ≤ 1 无可切换目标；激活 label 不在列表时回落到第一项', () => {
+  assert.equal(nextActiveLabelAfterCycle([], 'a', 'next'), null)
+  assert.equal(nextActiveLabelAfterCycle(['only'], 'only', 'next'), null)
+  assert.equal(nextActiveLabelAfterCycle(['only'], 'only', 'prev'), null)
+  assert.equal(nextActiveLabelAfterCycle(['a', 'b'], null, 'next'), 'a')
+  assert.equal(nextActiveLabelAfterCycle(['a', 'b'], 'ghost', 'prev'), 'a')
+})
+
+test('拖出页签：首页不允许拖，其余页签允许，不存在的 label 拒绝', () => {
+  const labels = ['home', 'b', 'c']
+  assert.equal(canDetachTab(labels, 'home'), false, '首页固定第一位、不可拖出')
+  assert.equal(canDetachTab(labels, 'b'), true)
+  assert.equal(canDetachTab(labels, 'c'), true)
+  assert.equal(canDetachTab(labels, 'ghost'), false)
+  assert.equal(canDetachTab([], 'home'), false)
 })

@@ -43,6 +43,12 @@ export interface AppIpcDeps {
   }
   /** 入口目标（Basic 凭据只回填给入口主机）；ready 后解析完成 */
   getTarget: () => ResolvedTarget | null
+  /**
+   * 是否为「从页签拖出的独立窗口」的 webContents：这类窗口复用单窗口 preload
+   * （自绘标题栏 / 加载层），需要与主窗同等信任 bootstrap 与窗口按钮命令。
+   * 缺省不传 = 没有独立窗口。
+   */
+  isDetachedHost?: (webContentsId: number) => boolean
   /** 外部代理地址（代理返回 401 时从中取 userinfo 凭据），缺省为 '' */
   proxyHttp: string
   proxyHttps: string
@@ -73,6 +79,17 @@ function expectedSenderId(deps: AppIpcDeps): number | null {
   return w && !w.isDestroyed() ? w.webContents.id : null
 }
 
+/**
+ * sender 是否属于可信宿主：主窗**或**拖出的独立窗口。
+ * 独立窗口用单窗口 preload（自绘标题栏按钮 / 加载层），必须能取 bootstrap 与 win:* 命令；
+ * 页签命令（tabs:*）仍只认主窗壳页面（见 registerTabsIpc 的 assertShell）。
+ */
+function isHostSender(id: number, deps: AppIpcDeps): boolean {
+  const main = expectedSenderId(deps)
+  if (main !== null && id === main) return true
+  return deps.isDetachedHost?.(id) ?? false
+}
+
 function registerWindowIpc(deps: AppIpcDeps): void {
   const winOf = (e: Electron.IpcMainInvokeEvent) => BrowserWindow.fromWebContents(e.sender)
 
@@ -85,6 +102,9 @@ function registerWindowIpc(deps: AppIpcDeps): void {
   //   远程页面即可关窗、开设置，且无日志。现在两种模式统一要求
   //   `sender.id === 主窗 webContents.id`，不匹配**记日志并拒绝**（绝不允许静默失效）。
   const assertPrivileged = (e: Electron.IpcMainInvokeEvent): void => {
+    // 拖出的独立窗口复用单窗口 preload（标题栏三个按钮 + 设置入口），与主窗同等可信；
+    // 其余 sender 一律走统一闸门（先记日志再抛错）。
+    if (deps.isDetachedHost?.(e.sender.id)) return
     assertTrustedSender(e.sender.id, expectedSenderId(deps), { label: '窗口命令' })
   }
 
@@ -122,8 +142,9 @@ function registerWindowIpc(deps: AppIpcDeps): void {
 
 /**
  * 壳页面（shell.html）的 IPC 对接面 —— 命令名与 Tauri 侧一致（get_tabs / switch_tab /
- * close_tab / minimize_host / close_host / history_nav），由 shell-preload 的
- * `__TAURI_INTERNALS__.invoke` 垫片以 `tabs:` 前缀转发到这里。
+ * close_tab / reload_tab / cycle_tab / detach_tab / minimize_host / toggle_maximize_host /
+ * is_host_maximized / close_host / history_nav / open_settings / retry_first_tab），由
+ * shell-preload 的 `__TAURI_INTERNALS__.invoke` 垫片以 `tabs:` 前缀转发到这里。
  *
  * ⚠️ 全部校验 sender === 壳 webContents（内容视图发同类消息必须被拒，留日志）。关闭宿主
  *   走的是与托盘/退出统一的语义（closeTab 里 close 掉最后一个页签会触发 host.close()，
@@ -164,6 +185,20 @@ function registerTabsIpc(deps: AppIpcDeps): void {
     assertShell(e).minimize()
     return null
   })
+  // 标签栏「最大化 / 还原」按钮：返回切换后的状态（shell.html 据此换图标与提示）。
+  // 窗口 maximize / unmaximize 事件另由 index.ts 推 `setMaximized`（覆盖 Win+↑ 等外部入口）。
+  ipcMain.handle('tabs:toggle_maximize_host', async (e) => {
+    const w = assertShell(e)
+    if (w.isMaximized()) w.unmaximize()
+    else w.maximize()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    return w.isMaximized()
+  })
+  // 壳页面初始化时取一次当前最大化状态（启动即最大化 / 还原后重载壳页面）。
+  ipcMain.handle('tabs:is_host_maximized', (e) => {
+    const w = assertShell(e)
+    return w.isMaximized()
+  })
   ipcMain.handle('tabs:close_host', (e) => {
     assertShell(e).close()
     return null
@@ -175,6 +210,35 @@ function registerTabsIpc(deps: AppIpcDeps): void {
     deps.openSettings()
     return null
   })
+  // 壳页面 F5（以及合成 keydown 测试）经 invoke("reload_tab") 刷新当前激活页签；
+  // 命令名与 Tauri 侧同名命令一致（shell.html 是双壳共用单一真源）。
+  ipcMain.handle('tabs:reload_tab', (e) => {
+    assertShell(e)
+    mgr().reloadActive()
+    return null
+  })
+  // Ctrl+Tab / Ctrl+Shift+Tab（壳页面合成 keydown 与真实快捷键共用）：direction 只认
+  // 'next' / 'prev'（与 Tauri cycle_tab 同契约）。
+  ipcMain.handle('tabs:cycle_tab', (e, args: { direction?: unknown } | undefined) => {
+    assertShell(e)
+    const dir = args?.direction
+    if (dir !== 'next' && dir !== 'prev') throw new Error('参数错误：direction 只能是 next / prev')
+    mgr().cycleActive(dir)
+    return null
+  })
+  // 把页签拖出为独立窗口（Tauri detach_tab 同契约）。x / y 为松手处屏幕坐标（可选）；
+  // 返回新窗口标识（成功）或 null（首页 / 失败，原页签保持不动）。
+  ipcMain.handle(
+    'tabs:detach_tab',
+    (e, args: { label?: unknown; x?: unknown; y?: unknown } | undefined) => {
+      assertShell(e)
+      const label = typeof args?.label === 'string' ? args.label : ''
+      if (!label) throw new Error('参数错误：缺少 label')
+      const x = typeof args?.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
+      const y = typeof args?.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+      return mgr().detachTab(label, x, y) ? 'detached' : null
+    }
+  )
   ipcMain.handle('tabs:history_nav', (e, args: { direction?: unknown } | undefined) => {
     assertShell(e)
     const dir = args?.direction
@@ -207,13 +271,12 @@ function registerTabsIpc(deps: AppIpcDeps): void {
  */
 function registerBootstrapIpc(deps: AppIpcDeps): void {
   ipcMain.on('web2app:bootstrap', (e) => {
-    // 与窗口命令同一条闸：只有主窗 webContents 能取注入源码（约 80KB + extra），
+    // 与窗口命令同一条闸：只有主窗 / 拖出的独立窗口能取注入源码（约 80KB + extra），
     // 且必须是**顶层框架** —— preload 默认对子框架也执行（见 renderer/preload.ts 的
     // `window.self === window.top` 判断），这里补主进程侧的同一道闸（2026-11-07 H-3）。
-    try {
-      assertTrustedSender(e.sender.id, expectedSenderId(deps), { label: 'bootstrap 命令' })
-    } catch {
+    if (!isHostSender(e.sender.id, deps)) {
       // on 的处理器抛错会变成未捕获异常：这里必须吞掉并给 sendSync 一个明确返回。
+      console.warn(`[web2app] 拒绝 bootstrap 命令（sender.id=${e.sender.id}）`)
       e.returnValue = null
       return
     }

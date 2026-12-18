@@ -50,22 +50,25 @@ use window::*;
 /// （`generate_handler![tabs::xxx]` 经它们取请求头与命令名），重导出必须连宏一起，
 /// 否则 `tabs::xxx` 路径解析不到宏（E0603 / 私有宏导入）。
 pub(crate) use ipc::{
-    __cmd__close_tab, __cmd__create_tab, __cmd__get_tabs, __cmd__switch_tab,
-    __tauri_command_name_close_tab, __tauri_command_name_create_tab, __tauri_command_name_get_tabs,
-    __tauri_command_name_switch_tab, close_tab, create_tab, get_tabs, mark_tab_doc_ready,
-    open_new_tab_from_request, report_tab_title, request_close_tab, retry_tab_bootstrap,
-    switch_tab,
+    __cmd__close_tab, __cmd__create_tab, __cmd__cycle_tab, __cmd__detach_tab, __cmd__get_tabs,
+    __cmd__reload_tab, __cmd__switch_tab, __tauri_command_name_close_tab,
+    __tauri_command_name_create_tab, __tauri_command_name_cycle_tab,
+    __tauri_command_name_detach_tab, __tauri_command_name_get_tabs,
+    __tauri_command_name_reload_tab, __tauri_command_name_switch_tab, close_tab, create_tab,
+    cycle_tab, detach_tab, get_tabs, mark_tab_doc_ready, open_new_tab_from_request, reload_tab,
+    report_tab_title, request_close_tab, request_cycle_tab, retry_tab_bootstrap, switch_tab,
 };
 pub(crate) use state::{
-    TabManager, SHELL_SCHEME, TAB_CLOSE_EVENT, TAB_DOC_READY_EVENT, TAB_PREFIX, TAB_RETRY_EVENT,
-    TAB_TITLE_EVENT,
+    TabManager, DETACHED_PREFIX, SHELL_SCHEME, TAB_CLOSE_EVENT, TAB_CYCLE_EVENT,
+    TAB_DOC_READY_EVENT, TAB_PREFIX, TAB_RETRY_EVENT, TAB_TITLE_EVENT,
 };
 pub(crate) use window::{
-    __cmd__close_host, __cmd__minimize_host, __tauri_command_name_close_host,
-    __tauri_command_name_minimize_host, close_host, close_tab_after_download, close_tab_inner,
-    create_host_window, destroy_all_tabs, handle_shell, minimize_host,
-    note_expected_popup_download, set_tabs_visible, should_drop_popup_fallback, spawn_tab,
-    tabs_enabled,
+    __cmd__close_host, __cmd__is_host_maximized, __cmd__minimize_host, __cmd__toggle_maximize_host,
+    __tauri_command_name_close_host, __tauri_command_name_is_host_maximized,
+    __tauri_command_name_minimize_host, __tauri_command_name_toggle_maximize_host, close_host,
+    close_tab_after_download, close_tab_inner, create_host_window, destroy_all_tabs, handle_shell,
+    is_host_maximized, minimize_host, note_expected_popup_download, set_tabs_visible,
+    should_drop_popup_fallback, spawn_tab, tabs_enabled, toggle_maximize_host,
 };
 
 #[cfg(test)]
