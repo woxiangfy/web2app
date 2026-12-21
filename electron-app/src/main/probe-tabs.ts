@@ -1077,6 +1077,69 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
     homeDetach === false && tabs.count === p17Base + 2 && tabs.active?.label === p17b,
     `ret=${homeDetach} count=${tabs.count} active=${tabs.active?.label}`
   )
+  // ④b 共享前端真实拖拽手势（壳页面内合成 PointerEvent，走 shell-preload 的 invoke("detach_tab")）：
+  //     验证幽灵跟随（.tab-ghost）→ 移出标签栏进入 .detach / 提示 → 松手后幽灵收起、新窗出现、页签移除。
+  //     setPointerCapture 对合成指针会抛 NotFoundError（代码已 catch）—— 断言的是 DOM 状态与 IPC 结果。
+  const p17g = await tabs.spawnTab(`${base}/plain.html`)
+  await sleep(150)
+  const winIdsBeforeGesture = new Set(BrowserWindow.getAllWindows().map((w) => w.id))
+  const dragRes = await win.webContents.executeJavaScript(
+    `(() => {
+      const tab = document.querySelector('.tab[data-label=' + JSON.stringify(${JSON.stringify(p17g)}) + ']');
+      if (!tab) return { err: 'no-tab' };
+      const r = tab.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.bottom - 6;
+      const mk = (type, x, y) => new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 77, pointerType: 'mouse',
+        isPrimary: true, button: type === 'pointermove' ? -1 : 0,
+        buttons: type === 'pointerup' ? 0 : 1,
+        clientX: x, clientY: y, screenX: x + 200, screenY: y + 120,
+      });
+      tab.dispatchEvent(mk('pointerdown', x0, y0));
+      window.dispatchEvent(mk('pointermove', x0 + 12, y0));
+      const ghost = document.querySelector('.tab-ghost');
+      const dragging = tab.classList.contains('dragging');
+      window.dispatchEvent(mk('pointermove', x0 + 12, r.bottom + 40));
+      const ghostDetach = !!(ghost && ghost.classList.contains('detach'));
+      const hint = document.querySelector('.detach-hint.on');
+      const hintText = hint ? hint.textContent : '';
+      window.dispatchEvent(mk('pointerup', x0 + 12, r.bottom + 40));
+      return {
+        ghost: !!ghost, dragging, ghostDetach, hintText,
+        ghostAfter: !!document.querySelector('.tab-ghost'),
+      };
+    })()`,
+    true
+  )
+  p.check(
+    'P17 前端拖拽：幽灵跟随（.tab-ghost）+ 离开标签栏进入拖出态并提示 + 松手后幽灵收起',
+    !!dragRes &&
+      dragRes.ghost === true &&
+      dragRes.dragging === true &&
+      dragRes.ghostDetach === true &&
+      dragRes.hintText === '松手创建独立窗口' &&
+      dragRes.ghostAfter === false,
+    JSON.stringify(dragRes)
+  )
+  const gestureHolder: { win: Electron.BrowserWindow | null } = { win: null }
+  const gestureDone = await waitUntil(async () => {
+    const fresh = BrowserWindow.getAllWindows().find((w) => !winIdsBeforeGesture.has(w.id))
+    if (fresh) gestureHolder.win = fresh
+    return !!fresh && tabs.count === p17Base + 2 && tabs.active?.label !== p17g
+  }, 5000)
+  p.check(
+    'P17 前端拖拽松手：新独立窗口出现、页签从列表移除、激活不留在已拖出的页签上',
+    gestureDone && !!gestureHolder.win && tabs.active?.label !== p17g,
+    `done=${gestureDone} win=${!!gestureHolder.win} count=${tabs.count} active=${tabs.active?.label}`
+  )
+  try {
+    gestureHolder.win?.destroy()
+  } catch {
+    /* ignore */
+  }
+  await sleep(150)
+
   // ⑤ 非首页页签拖出 → 新独立窗口出现、页签从列表移除、激活落到相邻页签。
   tabs.activate(p17a!)
   await sleep(100)

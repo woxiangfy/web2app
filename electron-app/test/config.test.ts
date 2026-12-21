@@ -8,7 +8,7 @@
  * 运行：`pnpm run unit`（Node ≥ 22.6 内置类型擦除；本机 Node 24 直接执行 .ts）。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
@@ -318,4 +318,41 @@ test('loadConfig：文件不是对象 / 字符串布尔 / 未知字段，一律�
   assert.throws(() => loadFromJson(null), ConfigError)
   assert.throws(() => loadFromJson({ debug: 'false' }), ConfigError)
   assert.throws(() => loadFromJson({ window_title: 'x' }), ConfigError)
+})
+
+// ---------- 默认值真源对照：packaging-fields.json ↔ config.ts::DEFAULTS ↔ stage 兜底模板 ----------
+
+test('字段表 / DEFAULTS / stage 默认模板三处字段集与类型不漂移', () => {
+  const fields = JSON.parse(
+    readFileSync(join(process.cwd(), '..', 'scripts', 'packaging-fields.json'), 'utf8')
+  ) as { fields: { name: string; kind: string; default: unknown }[] }
+  const packFields = new Map(fields.fields.map((f) => [f.name, f]))
+  const SIGNING_KEYS = new Set([
+    'android_keystore_base64',
+    'android_key_alias',
+    'android_keystore_password',
+    'android_key_password',
+  ])
+  const kindOf = (v: unknown): string =>
+    typeof v === 'boolean'
+      ? 'bool'
+      : typeof v === 'string'
+        ? 'string'
+        : Array.isArray(v)
+          ? 'list'
+          : 'object'
+  for (const [key, value] of Object.entries(DEFAULTS)) {
+    const f = packFields.get(key)
+    assert.ok(f, `scripts/packaging-fields.json 缺少字段 ${key}`)
+    assert.equal(f.kind, kindOf(value), `字段 ${key} 在 config.ts::DEFAULTS 与字段表的类型不一致`)
+  }
+  const missing = [...packFields.keys()].filter((k) => !(k in DEFAULTS) && !SIGNING_KEYS.has(k))
+  assert.deepEqual(missing, [], '字段表出现 config.ts 未建模的非签名字段')
+  // stage-assets.cjs 的「无 config.json 兜底模板」：键集必须与 DEFAULTS 完全一致
+  const stage = readFileSync(join(process.cwd(), 'scripts', 'stage-assets.cjs'), 'utf8')
+  const start = stage.indexOf('const tpl = {')
+  assert.ok(start > 0, 'stage-assets.cjs 找不到默认模板 const tpl = {')
+  const block = stage.slice(start, stage.indexOf('\n  }\n', start))
+  const tplKeys = [...block.matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]).sort()
+  assert.deepEqual(tplKeys, Object.keys(DEFAULTS).sort(), 'stage-assets.cjs 默认模板字段集须与 DEFAULTS 一致')
 })

@@ -75,7 +75,7 @@
 ```bash
 # 无 GPU 沙箱必须带这两个参数（历史教训：只靠 disableHardwareAcceleration 不够）
 pnpm run probe --no-sandbox --in-process-gpu                 # 单窗口断言（2026-12-16 实测 181 条）
-pnpm run probe --tabs --no-sandbox --in-process-gpu          # 页签断言组（2026-12-18 实测 92 条，含 P16 F5/缩放、P17 Ctrl+Tab/拖出）
+pnpm run probe --tabs --no-sandbox --in-process-gpu          # 页签断言组（2026-12-18 实测 94 条，含 P16 F5/缩放、P17 Ctrl+Tab/拖出+幽灵手势）
 pnpm run tabs-v4 / tabs-v4-negative                          # V4 绘制顺序 正/负向对照（退出码即结论）
 
 # 打包产物自证（必须 Start-Process -Wait 取 ExitCode；直接 & 调用 GUI exe 是假绿）

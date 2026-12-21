@@ -419,6 +419,24 @@ export function attachZoomShortcut(wc: WebContents): void {
   })
 }
 
+/**
+ * **内容页**通用行为挂载（单窗口主窗与页签内容视图共用）：
+ * F12 / 右键菜单 / F5 刷新 / Ctrl+滚轮缩放。
+ *
+ * ⚠️ 新增「所有内容页都该有」的行为时加在这里，不要只改其中一个调用点 ——
+ *    单窗口与页签两条路径各调一遍是行为分叉的常见来源（Ctrl+W / Ctrl+Tab 只为
+ *    页签模式所独有，不在此列，分别由 `index.ts` 壳页面与 `tab-spawn.ts` 挂）。
+ */
+export function attachContentBehaviors(
+  wc: WebContents,
+  opts: { devtools: boolean; openSettings: () => void }
+): void {
+  attachDevtools(wc, opts.devtools)
+  attachContextMenu(wc, opts.openSettings)
+  attachReloadShortcut(wc, () => wc.reload())
+  attachZoomShortcut(wc)
+}
+
 /** 把菜单动作落到目标 `WebContents` 上。 */
 function runMenuAction(wc: WebContents, action: ContextMenuAction | undefined, linkURL: string, onSettings: () => void): void {
   switch (action) {

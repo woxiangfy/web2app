@@ -89,7 +89,8 @@ if (existsSync(userConfig)) {
   writeFileSync(staged, text, 'utf8')
   console.log(`[stage] 配置文件  : config.json → out/config.json（进 app.asar，运行期不可改）`)
 } else {
-  // ⚠️ 默认模板的字段/类型必须与解析器的 DEFAULTS 完全一致（含 proxy_bypass 的默认串）。
+  // ⚠️ 默认模板的字段集必须与 `src/main/config.ts::DEFAULTS` 完全一致
+  // （键集由 test/config.test.ts 对照；默认值真源见 scripts/packaging-fields.json）。
   const tpl = {
     app_url: 'https://www.example.com',
     app_name: 'Web2App',
@@ -102,11 +103,14 @@ if (existsSync(userConfig)) {
     proxy_https: '',
     proxy_bypass: 'localhost;127.0.0.1;<-loopback>',
     tabs_enabled: false,
+    mobile_bar: false,
     public_key: '',
     resolve_secret: '',
     // 诊断日志开关：默认关（与解析器契约一致，见 docs/packaging-config.md）
     debug: false,
     data_dir: 'data',
+    // 仅 Android：本壳按契约接收并忽略；放在模板里以保证与 DEFAULTS / 字段表键集一致。
+    android_permissions: [],
   }
   writeFileSync(staged, JSON.stringify(tpl, null, 2) + '\n', 'utf8')
   console.log('[stage] 配置文件  : 未找到 config.json，已生成全字段默认模板 → out/config.json')

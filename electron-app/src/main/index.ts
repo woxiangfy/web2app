@@ -7,7 +7,13 @@
  *   3. protocol.registerSchemesAsPrivileged —— 必须早于 app ready
  *   4. requestSingleInstanceLock() —— 单实例锁文件落在 userData 下，故在第 1 步之后
  */
-import { app, BrowserWindow, protocol, screen } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  protocol,
+  screen,
+  type WebPreferences,
+} from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -80,12 +86,10 @@ import { registerAppIpc } from './app-ipc'
 import { planToggle } from './window-toggle'
 import {
   attachCloseTabShortcut,
-  attachContextMenu,
+  attachContentBehaviors,
   attachCycleTabShortcut,
-  attachDevtools,
   attachDownload,
   attachReloadShortcut,
-  attachZoomShortcut,
   cleanPendingDownloads,
   devtoolsEnabled,
 } from './page-behavior'
@@ -382,6 +386,61 @@ function detachedPosition(
   }
 }
 
+/** 主窗与页签拖出窗口共用的窗口骨架（无边框 / 白闪底色 / 尺寸下限 / 安全基线）。 */
+interface WindowBaseOptions {
+  minWidth: number
+  minHeight: number
+  frame: boolean
+  backgroundColor: string
+  show: boolean
+  webPreferences: WebPreferences & { preload: string }
+}
+
+function windowBaseOptions(show: boolean, preload: string): WindowBaseOptions {
+  return {
+    minWidth: 400,
+    minHeight: 300,
+    // 无系统标题栏，改由注入的 titlebar.js 自绘（与 Tauri 版 decorations(false) 对齐）
+    frame: false,
+    // 盖住 WebView 初始化与导航提交瞬间的白闪（对齐 bootstrap::SPLASH_BG）
+    backgroundColor: SPLASH_BG,
+    show,
+    webPreferences: {
+      preload,
+      // 安全基线：全部保持默认值，任何一项都不要为省事打开（见 docs/electron-plan.md §5）
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
+    },
+  }
+}
+
+/**
+ * 主窗 / 拖出窗口共用的窗口接线：标题固定、新窗口拦截、导航失败推加载层。
+ *
+ * @param sendFail 失败态送往哪个窗口（主窗走 nav.sendOverlay，拖出窗口走自身 webContents）
+ * @param failLogPrefix 只用于日志前缀（主窗为空，拖出窗口标明「独立窗口加载失败：」）
+ */
+function wireCommonWindow(
+  win: BrowserWindow,
+  sendFail: (cmd: { kind: 'fail'; title: string; detail: string }) => void,
+  failLogPrefix = ''
+): void {
+  // 与 Tauri 版对齐：窗口标题固定为配置里的 title，不跟随 document.title。
+  // （Electron 默认跟随页面标题，差异已在 docs/electron-plan.md §4 记录为「有意保持一致」）
+  win.on('page-title-updated', (e) => e.preventDefault())
+  registerWindowOpenHandler(win)
+  // 导航失败 → 把错误态推给加载层（含重试入口），不再让用户对着白屏
+  win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    // -3 = ERR_ABORTED：正常重定向 / 被后续导航顶掉，不是错误
+    if (!isMainFrame || code === -3) return
+    const detail = navFailText(url, desc, code, DEBUG)
+    console.error(`[web2app] ${failLogPrefix}${detail}`)
+    sendFail({ kind: 'fail', title: '加载失败', detail })
+  })
+}
+
 /**
  * 创建「页签拖出」的独立窗口（单窗口形态：preload.js 注入自绘标题栏 / 加载层，
  * 新窗口请求按单窗口语义原地导航）。返回 null 表示创建失败（调用方保留原页签）。
@@ -395,38 +454,27 @@ function createDetachedWindow(info: {
   try {
     const pos = detachedPosition(info.x, info.y)
     const win = new BrowserWindow({
+      ...windowBaseOptions(false, preloadPath('preload.js')),
       width: DETACHED_W,
       height: DETACHED_H,
       ...(pos ? { x: pos.x, y: pos.y } : {}),
       title: cfg.title,
-      minWidth: 400,
-      minHeight: 300,
-      frame: false,
-      backgroundColor: SPLASH_BG,
-      show: false,
-      webPreferences: {
-        preload: join(__dirname, '..', 'renderer', 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webviewTag: false,
-      },
     })
     detachedWindows.add(win)
     win.on('closed', () => detachedWindows.delete(win))
-    // 与主窗一致：标题固定为配置里的 title，不跟随 document.title。
-    win.on('page-title-updated', (e) => e.preventDefault())
-    registerWindowOpenHandler(win)
-    win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
-      if (!isMainFrame || code === -3) return
-      const detail = navFailText(url, desc, code, DEBUG)
-      console.error(`[web2app] 独立窗口加载失败：${detail}`)
-      win.webContents.send('web2app:overlay', { kind: 'fail', title: '加载失败', detail })
-    })
-    win.once('ready-to-show', () => win.show())
+    wireCommonWindow(
+      win,
+      (cmd) => win.webContents.send('web2app:overlay', cmd),
+      '独立窗口加载失败：'
+    )
+    // 拖出建窗必须「松手即出现」：不等 ready-to-show —— 远程页首帧可能几百毫秒到数秒，
+    // 等待期间用户松手后毫无反馈（体感卡顿）。先以 SPLASH_BG 背景显示并聚焦（不露白屏），
+    // 页面文档就绪后由 preload 注入的加载层接管。
     void win.loadURL(info.url).catch((e: unknown) => {
       console.warn(`[web2app] 独立窗口 loadURL 被拒绝：${(e as Error).message}`)
     })
+    win.show()
+    win.focus()
     return win
   } catch (e) {
     console.error(`[web2app] 创建独立窗口失败：${(e as Error).message}`)
@@ -530,7 +578,14 @@ function persistGeometry(win: BrowserWindow): void {
 }
 
 function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
+  const base = windowBaseOptions(
+    show,
+    // 多页签模式：壳页面用 shell-preload（只暴露 tabs 命令垫片，不注入 titlebar/loading）；
+    // 单窗口模式：用 preload（注入 titlebar.js / loading.js）。
+    TABS_MODE ? preloadPath('shell-preload.js') : preloadPath('preload.js')
+  )
   const win = new BrowserWindow({
+    ...base,
     width: plan.bounds?.width ?? DEFAULT_W,
     height: plan.bounds?.height ?? DEFAULT_H,
     // 只在有保存几何时给坐标：不给的话系统自己挑位置（居中/级联），与旧版首次启动一致
@@ -541,34 +596,14 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
     //    2026-09-17 实测踩到：任务栏/Alt+Tab 显示 "web2app-electron" 而不是「百度」。
     //    注释里写的「窗口标题固定为配置里的 title」在此之前只是愿望，不是事实。
     title: cfg.title,
-    minWidth: 400,
-    minHeight: 300,
-    // 无系统标题栏，改由注入的 titlebar.js 自绘（与 Tauri 版 decorations(false) 对齐）
-    frame: false,
-    // 盖住 WebView 初始化与导航提交瞬间的白闪（对齐 bootstrap::SPLASH_BG）
-    backgroundColor: SPLASH_BG,
-    show,
     webPreferences: {
-      // 多页签模式：壳页面用 shell-preload（只暴露 tabs 命令垫片，不注入 titlebar/loading）；
-      // 单窗口模式：用 preload（注入 titlebar.js / loading.js）。
-      preload: TABS_MODE
-        ? join(__dirname, '..', 'renderer', 'shell-preload.js')
-        : join(__dirname, '..', 'renderer', 'preload.js'),
-      // 安全基线：全部保持默认值，任何一项都不要为省事打开（见 docs/electron-plan.md §5）
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webviewTag: false,
+      ...base.webPreferences,
       // 探针要窗口不可见也能跑：定时器被节流会让加载层与 chrome-fit 的兜底扫描失真
       backgroundThrottling: !PROBE,
     },
   })
 
-  // 与 Tauri 版对齐：窗口标题固定为配置里的 title，不跟随 document.title。
-  // （Electron 默认跟随页面标题，差异已在 docs/electron-plan.md §4 记录为「有意保持一致」）
-  win.on('page-title-updated', (e) => e.preventDefault())
-
-  registerWindowOpenHandler(win)
+  wireCommonWindow(win, (cmd) => nav.sendOverlay(cmd))
 
   /**
    * 关闭按钮语义（对齐 `lib.rs` 的 `handle_main_close`）：两个驻留理由（托盘 / 悬浮图标）
@@ -587,15 +622,6 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
       win.hide()
       console.log(`[web2app] 关闭按钮 → 隐藏（驻留理由：${decision.reasons.join(' + ')}）`)
     }
-  })
-
-  // 导航失败 → 把错误态推给加载层（含重试入口），不再让用户对着白屏
-  win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
-    // -3 = ERR_ABORTED：正常重定向 / 被后续导航顶掉，不是错误
-    if (!isMainFrame || code === -3) return
-    const detail = navFailText(url, desc, code, DEBUG)
-    console.error(`[web2app] ${detail}`)
-    nav.sendOverlay({ kind: 'fail', title: '加载失败', detail })
   })
 
   // 下载接管（M4）：弹「另存为」让用户定落盘位置，对标 Tauri 的 save_dialog.rs。
@@ -736,13 +762,11 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
   // 给它挂右键菜单会在标签栏上弹出「返回 / 前进」这类**错位**的项 ⇒ 只给内容视图挂
   // （见上面 onSpawn）。单窗口模式下页面就在这个 webContents 里，挂它。
   if (!TABS_MODE) {
-    attachDevtools(win.webContents, devtoolsEnabled(app.isPackaged, cfg.debug))
-    attachContextMenu(win.webContents, openSettings)
-    // F5 刷新 + Ctrl+滚轮缩放（单窗口模式页面就在主窗 webContents 里）。
-    attachReloadShortcut(win.webContents, () => {
-      win.webContents.reload()
+    // F12 / 右键菜单 / F5 刷新 / Ctrl+滚轮缩放（单窗口模式下页面就在主窗 webContents 里）。
+    attachContentBehaviors(win.webContents, {
+      devtools: devtoolsEnabled(app.isPackaged, cfg.debug),
+      openSettings,
     })
-    attachZoomShortcut(win.webContents)
   }
 
   return win

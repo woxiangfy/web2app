@@ -10,11 +10,8 @@ import type { ResolvedTarget } from './navigate'
 import { isInternalUrl, navFailText } from './nav-text'
 import {
   attachCloseTabShortcut,
-  attachContextMenu,
+  attachContentBehaviors,
   attachCycleTabShortcut,
-  attachDevtools,
-  attachReloadShortcut,
-  attachZoomShortcut,
 } from './page-behavior'
 import type { TabManager, TabsOptions } from './tabs'
 
@@ -175,14 +172,8 @@ export function makeTabSpawn(deps: TabSpawnDeps): TabsOptions['onSpawn'] {
       console.error(`[web2app] 页签加载失败：${detail}`)
       getTabManager()?.setTabTitle(label, '加载失败')
     })
-    // M4 页面行为：F12 / 右键菜单（与单窗口模式同一套实现，逐视图挂）
-    attachDevtools(view.webContents, devtools)
-    attachContextMenu(view.webContents, openSettings)
-    // F5 刷新当前页签 + Ctrl+滚轮缩放（每个内容视图独立；缩放按 WebContents 隔离，见 page-behavior.ts）。
-    attachReloadShortcut(view.webContents, () => {
-      view.webContents.reload()
-    })
-    attachZoomShortcut(view.webContents)
+    // M4 页面行为：F12 / 右键菜单 / F5 刷新 / Ctrl+滚轮缩放（与单窗口模式同一套实现，逐视图挂）
+    attachContentBehaviors(view.webContents, { devtools, openSettings })
     // Ctrl+Tab / Ctrl+Shift+Tab 切换页签（焦点在网页内容里时走这条；焦点在壳上时走
     // index.ts 那条）。切换只改视图可见性，不销毁当前 webContents ⇒ 无需 setImmediate。
     attachCycleTabShortcut(view.webContents, (direction) => {

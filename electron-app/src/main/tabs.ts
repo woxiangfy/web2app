@@ -237,9 +237,9 @@ export class TabManager {
         nodeIntegration: false,
         sandbox: true,
         webviewTag: false,
-        // 探针下不节流（避免隐藏视图的定时器被节流导致断言失真）。生产视图不设此项，
-        // 用 Chromium 默认（后台标签降速省电）；2026-09 订正：旧注释声称「index.ts 挂完
-        // 钩子后会自行调整 backgroundThrottling」，该机制不存在（index.ts 从不改它）。
+        // 背景视图按 Chromium 默认降速省电（探针驱动的是激活视图，不依赖隐藏视图定时器）。
+        // 2026-09 订正：旧注释声称「探针下不节流、index.ts 挂完钩子后会自行调整」，该机制
+        // 并不存在（index.ts 从不改它）—— 这里如实固定为 true，不随 PROBE 分叉。
         backgroundThrottling: true,
         // 只注入 `window.web2appExtra` 的最小 preload（见 tab-preload.ts 顶部注释）。
         // ⚠️ 不能挂 `preload.js`：那套会往页面塞自绘标题栏 / 加载层，页签模式的标题栏
@@ -325,21 +325,7 @@ export class TabManager {
       return false
     }
 
-    this.tabs.delete(label)
-    // 绑在这个页签上的隐藏弹窗（只为让它的 window.open() 拿到非 null）随页签一起收尾
-    for (const [id, rec] of [...this.hiddenPopups]) {
-      if (rec.tabLabel === label) this.releaseHiddenPopup(id)
-    }
-    try {
-      // ⚠️ 必须显式 removeChildView：只调 webContents.close() 时，视图对象仍挂在
-      //   contentView.children 里（探针实测 children 不减少、关闭的视图仍可见），
-      //   且 webContents 销毁后视图是否自动摘除有异步时序依赖 —— 显式摘除是确定性的。
-      //   removeChildView 对「非子视图」是 no-op，安全幂等。
-      this.host.contentView.removeChildView(tab.view)
-      tab.view.webContents.close()
-    } catch {
-      /* close 幂等 */
-    }
+    this.removeTab(label, tab)
 
     if (this.tabs.size === 0) {
       // 关掉最后一个页签 → 关闭宿主窗口（走 index.ts 的统一退出语义）。
@@ -350,18 +336,7 @@ export class TabManager {
       return true
     }
 
-    if (wasActive) {
-      // 激活态落到相邻页签：优先右邻，末位则左邻（对齐 Tauri close_tab_inner 语义）。
-      // 走到这里至少还有一个幸存页签（size===0 的分支上面已 return），next 必非 null。
-      const next = nextActiveLabelAfterClose(labelsBefore, removedIndex)
-      if (next) this.activate(next)
-    } else {
-      // ⚠️ 关的是【后台页签】：activate() 不会被走到，而 shell.html 点 × 后不做本地
-      // 乐观更新、完全依赖宿主推送 —— 不补这条推送，被关页签会以「幽灵页签」残留在
-      // 标签栏 DOM 里，直到下一次切换/新建/标题推送（对齐 Tauri close_tab_inner
-      // 非活动分支里显式的 push_tabs_to_shell）。
-      this.pushToShell()
-    }
+    this.settleAfterRemoval(labelsBefore, removedIndex, wasActive)
     return true
   }
 
@@ -417,16 +392,7 @@ export class TabManager {
     }
     if (!ok) return false
 
-    this.tabs.delete(label)
-    for (const [id, rec] of [...this.hiddenPopups]) {
-      if (rec.tabLabel === label) this.releaseHiddenPopup(id)
-    }
-    try {
-      this.host.contentView.removeChildView(tab.view)
-      tab.view.webContents.close()
-    } catch {
-      /* close 幂等 */
-    }
+    this.removeTab(label, tab)
 
     if (this.tabs.size === 0) {
       // 首页不可拖出 ⇒ 正常运行期走不到；兜住「集合异常为空」的非正常态。
@@ -434,13 +400,49 @@ export class TabManager {
       this.host.close()
       return true
     }
+    this.settleAfterRemoval(labelsBefore, removedIndex, wasActive)
+    return true
+  }
+
+  /**
+   * 从集合与视图树中摘掉一个页签（含绑在它身上的隐藏弹窗）。
+   * 只做「页签自身」的清理；激活态去向与空集关宿主由调用方按各自语义决定。
+   */
+  private removeTab(label: string, tab: Tab): void {
+    this.tabs.delete(label)
+    // 绑在这个页签上的隐藏弹窗（只为让它的 window.open() 拿到非 null）随页签一起收尾
+    for (const [id, rec] of [...this.hiddenPopups]) {
+      if (rec.tabLabel === label) this.releaseHiddenPopup(id)
+    }
+    try {
+      // ⚠️ 必须显式 removeChildView：只调 webContents.close() 时，视图对象仍挂在
+      //   contentView.children 里（探针实测 children 不减少、关闭的视图仍可见），
+      //   且 webContents 销毁后视图是否自动摘除有异步时序依赖 —— 显式摘除是确定性的。
+      //   removeChildView 对「非子视图」是 no-op，安全幂等。
+      this.host.contentView.removeChildView(tab.view)
+      tab.view.webContents.close()
+    } catch {
+      /* close 幂等 */
+    }
+  }
+
+  /**
+   * 删除页签后的激活态收尾（关闭 / 拖出共用）：激活中的页签被删 → 落到相邻页签；
+   * 删的是后台页签 → 只推一次列表。
+   */
+  private settleAfterRemoval(labelsBefore: string[], removedIndex: number, wasActive: boolean): void {
     if (wasActive) {
+      // 激活态落到相邻页签：优先右邻，末位则左邻（对齐 Tauri close_tab_inner 语义）。
+      // 走到这里至少还有一个幸存页签（调用方已处理 size===0），next 必非 null。
       const next = nextActiveLabelAfterClose(labelsBefore, removedIndex)
       if (next) this.activate(next)
     } else {
+      // ⚠️ 删的是【后台页签】：activate() 不会被走到，而 shell.html 点 × / 拖出后不做本地
+      //    乐观更新、完全依赖宿主推送 —— 不补这条推送，被删页签会以「幽灵页签」残留在
+      //    标签栏 DOM 里，直到下一次切换/新建/标题推送（对齐 Tauri close_tab_inner
+      //    非活动分支里显式的 push_tabs_to_shell）。
       this.pushToShell()
     }
-    return true
   }
 
   /**

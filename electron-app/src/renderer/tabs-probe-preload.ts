@@ -9,7 +9,8 @@
  *   硬塞给内容页，模拟「未来有人误给内容视图加了 preload」的最坏情形。
  *
  * ⚠️ 本文件会被 tsc 编进 out/renderer/，但只在探针模式被引用；生产内容视图
- *   不加载它，打包产物里多出这一个文件也无害（不激活）。
+ *   不加载它。打包脚本里的 `pnpm run prune` 会在 electron-builder 之前删除它，
+ *   `check-asar-config.cjs` 反向断言 asar 内不含它（2026-11-07 H-4）。
  */
 import { contextBridge, ipcRenderer } from 'electron'
 

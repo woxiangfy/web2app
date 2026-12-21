@@ -109,6 +109,7 @@
 | 架构待决策清单 | `docs/architecture-todo.md` | Rust / Electron 两侧待决策台账（含 2026-11-19 第二轮复核改判）；处理完划掉并回填结论 |
 | Tauri 侧架构审查（2026-11-19） | `docs/architecture-review-2026-11-19.md` | 模块划分 / 依赖 / 复用 / 过度设计，重点 Android |
 | electron-app 架构与组织结构审查（2026-11-07） | `docs/electron-app-architecture-review-2026-11-07.md` | 模块边界 / 依赖 / 跨壳复用，含分级问题与优化批次 |
+| electron-app 架构与组织结构复查（2026-12-19） | `docs/electron-app-architecture-review-2026-12-19.md` | 依赖图 / 复用收口 / 已修小问题 / 4 项待决策 |
 | 本地脚本说明 | `docs/local-scripts.md` | `scripts/` 三个入口脚本的唯一说明 |
 | 打包配置 JSON 契约 | `docs/packaging-config.md` | **索引 + 6 分册**（字段语义 / 校验 / 目标矩阵 / 打包入口） |
 | Android 端优化清单 | `docs/android-improvements.md` | **索引 + 3 分册**，唯一任务清单（含 §5 已定不做项） |

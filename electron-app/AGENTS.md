@@ -15,7 +15,7 @@
 | M2 sidecar（本地代理 + 加密解析） | ✅ | 复用 Rust `proxy.rs` / `resolve.rs`，零重写 → [probe-sidecar.md](docs/probe-sidecar.md) |
 | M3 托盘 / 快捷键 / 设置窗 / 窗口几何 / 悬浮球 | ✅ | 与 Tauri 版文件级互通 → [settings-runtime.md](docs/settings-runtime.md) |
 | M4 页面行为（下载接管 / 右键菜单 / F12 / F5 刷新 / Ctrl+滚轮缩放） | ✅ | `src/main/page-behavior.ts`；F12 由 `devtoolsEnabled()` = `!isPackaged \|\| debug` 控制；F5 / 缩放对齐 Tauri 侧行为（单窗口 / 页签内容 / 标签栏焦点三处挂载） |
-| M5 多页签 | ✅ | `tabs_enabled=true`；选型见 `../docs/electron-tabs-design.md`、真机验收见 `../docs/electron-tabs-test-steps.md`（V1–V4 已关闭）；Ctrl+Tab 切页签（`attachCycleTabShortcut`，内容视图 + 壳两条焦点路径）与拖出页签成独立窗口（`detachTab` → `createDetachedWindow`，首页不可拖）见 `../docs/changes/2026-12-18.md` |
+| M5 多页签 | ✅ | `tabs_enabled=true`；选型见 `../docs/electron-tabs-design.md`、真机验收见 `../docs/electron-tabs-test-steps.md`（V1–V4 已关闭）；Ctrl+Tab 切页签（`attachCycleTabShortcut`，内容视图 + 壳两条焦点路径）与拖出页签成独立窗口（`detachTab` → `createDetachedWindow`，拖拽幽灵跟随 + 松手立即 show，首页不可拖）见 `../docs/changes/2026-12-18.md` |
 | M6 出包（dir / zip / portable / NSIS） | ✅ | → [build-package.md](docs/build-package.md) |
 | M7 CI 流水线 | ✅ | `.github/workflows/electron-ci.yml`：**手动触发、一次跑完**（lint / unit / 探针 / 冒烟 / 出包），**无 `package` 开关** |
 
@@ -66,6 +66,8 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
    ⚠️ 唯一例外是**从页签拖出的独立窗口**（`index.ts::isDetachedHost`）：它复用单窗口 `preload.js`（自绘
    标题栏 / 加载层），因此 `win:*` 与 `web2app:bootstrap` 也认它（`app-ipc.ts::isHostSender`）；`tabs:*`
    仍只认主窗壳页面（`assertShell`）。新增特权命令时不要把这个例外扩大成「任何 BrowserWindow 都信」。
+   例外必须通过 `SenderGate.alsoAllow` / `isTrustedSender()` 挂到统一闸门上，不要写提前 `return` 绕过拒绝日志
+   （2026-12-19 架构复查）。
 11. **注入资源清单只在 `scripts/staged-inject.cjs` 维护**：`stage-assets.cjs`（铺 `out/inject/`）与
    `check-asar-config.cjs`（出包后护栏）共用这一份，别在任一侧再写一份数组（否则新增文件时护栏会静默漏项）。
 12. **唤醒快捷键主进程也要校验**：保存前 `hotkey.ts::hotkeyProblem`（裸单键 / 系统占用 / `Shift+F1` /
@@ -173,6 +175,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 
 | 日期 | 摘要 |
 |---|---|
+| 2026-12-19 | **架构与组织结构复查 + 小问题收口**：依赖图 50 文件 0 环；收拢主窗 / 拖出窗骨架与接线、单窗 / 页签内容行为挂载、页签删除收尾、IPC 信任例外统一入口；补齐 stage 默认模板字段并有测试对照。待决策 4 项见 [../docs/changes/2026-12-19.md](../docs/changes/2026-12-19.md) 与 [../docs/electron-app-architecture-review-2026-12-19.md](../docs/electron-app-architecture-review-2026-12-19.md)。unit 250/250、单窗探针 181/181、页签 94/94 |
 | 2026-12-05 | **CI 出包 NSIS 步骤红灯（pwsh 拆参数）**：windows runner 默认 shell 是 pwsh，`-c.extraMetadata.distribution=nsis` 被拆成 `-c` + `.extraMetadata.distribution=nsis`，electron-builder 把后者当 config 文件读 ⇒ `ENOENT`。修法：`electron-ci.yml` 出包步骤加 `shell: bash`（与 `electron-build-custom.yml` 一致）；`check-workflows.py` 新增静态守卫（`--selftest` 13 → 22 条）。全文见根 `docs/changes/2026-12-05.md` |
 | 2026-11-19 | **D3 执行：float-layout 导出面 `@internal` 注释级瘦身**：仅测试直接消费的 `decideEdge` / `clampFreeInside` / `rectAt` 标 `@internal`（生产经 `planDrop` / `planPeekCollapse` 组合消费），`float-contract` 新增静态守卫 1 条（本函数 JSDoc 块内判定；500 字符回看假绿已修）。unit **234/234**、typecheck / build ✅；纯注释零行为变化。全文见根 `docs/changes/2026-11-19.md` |
 | 2026-11-18 | **架构全面复查（第二轮）+ 两处小修**：依赖图 0 环、11-07 审查全部闭环、过度设计面很轻；修 `sidecar-ship.ts` 重复的「平台→可执行名」规则（改 re-export `sidecar.ts::sidecarExeName`）、`settings-controller.ts` 副作用注入化使回滚矩阵可单测（新增 9 条）。unit **233/233**、probe 三轮 m3 全绿（第 18 节时序项本机间歇抖动）。待决策 3 项见根 `docs/changes/2026-11-18.md` |
@@ -190,3 +193,4 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 | [docs/titlebar-scrollbar.md](docs/titlebar-scrollbar.md) | 自绘标题栏与页面滚动条：换滚动根契约、对照实验、判据表与 diag 工具 |
 | [docs/changelog.md](docs/changelog.md) | 本壳全量变更记录 |
 | [../docs/electron-app-architecture-review-2026-11-07.md](../docs/electron-app-architecture-review-2026-11-07.md) | 本壳架构与组织结构审查（2026-11-07）：分级问题、跨壳漂移、优化批次顺序（批次①–⑥ 已落地，逐批改动见 [../docs/changes/2026-11-07.md](../docs/changes/2026-11-07.md)） |
+| [../docs/electron-app-architecture-review-2026-12-19.md](../docs/electron-app-architecture-review-2026-12-19.md) | 本壳架构与组织结构复查（2026-12-19）：依赖图 / 复用收口、本次已修 7 项、4 项待决策 |

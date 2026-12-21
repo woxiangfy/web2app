@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { assertTrustedSender } from '../src/main/ipc-guard.ts'
+import { assertTrustedSender, isTrustedSender } from '../src/main/ipc-guard.ts'
 
 test('sender.id 等于宿主 id → 放行', () => {
   assert.doesNotThrow(() => assertTrustedSender(7, 7, { label: '窗口命令' }))
@@ -27,6 +27,16 @@ test('sender.id 不等于宿主 id → 拒绝并说明期望值', () => {
 test('宿主未就绪 / 已销毁（expected = null）→ 一律拒绝，不得放行', () => {
   // 这条正是旧 assertPrivileged 在单窗口模式下的缺口：没有期望值就必须拒绝。
   assert.throws(() => assertTrustedSender(3, null, { label: '页签命令' }), /页签命令/)
+})
+
+test('alsoAllow：额外可信 sender（拖出独立窗口）放行，其它仍拒绝', () => {
+  const extra = (id: number): boolean => id === 9
+  assert.doesNotThrow(() => assertTrustedSender(9, 7, { label: '窗口命令', alsoAllow: extra }))
+  assert.throws(() => assertTrustedSender(8, 7, { label: '窗口命令', alsoAllow: extra }), /窗口命令/)
+  // 主宿主为 null 时，额外可信面仍放行（拖出窗口存在而主窗处于过渡态）
+  assert.doesNotThrow(() => assertTrustedSender(9, null, { label: '窗口命令', alsoAllow: extra }))
+  assert.equal(isTrustedSender(9, null, extra), true)
+  assert.equal(isTrustedSender(8, null, extra), false)
 })
 
 test('app-ipc 静态守卫：不得退回「单窗口模式跳过校验」，bootstrap 必须校验顶层框架', () => {

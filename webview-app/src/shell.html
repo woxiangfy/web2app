@@ -9,8 +9,11 @@
   · 快捷键 **Ctrl+W** = 关闭当前激活页签、**Ctrl+Tab / Ctrl+Shift+Tab** = 下一个 / 上一个页签（循环）、
     **F5** = 刷新当前激活页签（本页的 keydown 只管「焦点在标签栏」这一半；
     焦点在网页里那一半由 Tauri 的 WebView2 原生加速键 / tab_keys.js 或 Electron 的 before-input-event 接住）。
-  · **拖出页签**：按住非首页页签拖到标签栏外松手 → invoke("detach_tab") 把该页签变成独立窗口；
-    首页固定位、不可拖（前端不启动拖拽 + 后端拒绝，两道成对）。
+  · **拖出页签**：按住非首页页签移动超过 6px → 克隆一个跟随指针的幽灵（`.tab-ghost`，原页签淡化
+    留位）；指针移出标签栏 → 幽灵进入 `.detach` 状态并浮出「松手创建独立窗口」提示，松手即
+    invoke("detach_tab") 把该页签变成独立窗口（新窗失败时前端还原原页签）；
+    首页固定位、不可拖（前端不启动拖拽 + 后端拒绝，两道成对）。Esc / 窗口失焦 / 指针捕获丢失
+    均按取消收尾，不留卡住的幽灵。
     注意：tab 的真实标题不是本页调命令回传的——远程 tab 页面只能发核心事件
     web2app:tab-title（应用命令对远程 origin 必被 ACL 拒），见 src/tab_title.js。
   · 宿主窗口是 decorations(false)，系统标题栏不存在 → 设置 / 最小化 / 最大化（还原）/ 关闭按钮由本页右侧自绘。
@@ -69,6 +72,7 @@
       }
       /* 顶栏：与单窗口 titlebar.js 同款——左右 8px 内边距、4px 间隔、下沿 1px 分隔线。 */
       .bar {
+        position: relative; /* 拖出提示（.detach-hint）的定位锚点 */
         display: flex;
         align-items: stretch;
         gap: 4px;
@@ -115,6 +119,7 @@
         max-width: 220px;
         min-width: 68px;
         cursor: default;
+        touch-action: none; /* 指针拖拽期间不要被触屏平移 / 滚动抢走 */
         border: 0;
         border-radius: 8px 8px 0 0;
         background: transparent;
@@ -166,8 +171,60 @@
       }
       /* 非激活页签悬停：淡色圆角底（Chrome 的 hover 反馈很轻，不改文字层级）。 */
       .tab:not(.active):hover { background: var(--hover); }
-      /* 页签被拖出（脱离标签栏 → 独立窗口）时的拖拽态：半透明表示正在被拖走。 */
-      .tab.dragging { opacity: .45; }
+      /* 拖拽中的原页签：留在原位淡化占位；已拖到栏外（松手即成独立窗口）时再降一档。 */
+      .tab.dragging { opacity: .35; }
+      .tab.dragging.detach-ready { opacity: .22; }
+      /* 拖拽幽灵：克隆当前页签 fixed 跟随指针（每帧只改 transform，走合成层，不触发布局）。
+       * 与 .tab 同尺寸同圆角；背景显式给色（非激活页签原本是透明的，拎起来要像一张卡片）。 */
+      .tab-ghost {
+        position: fixed;
+        left: 0;
+        top: 0;
+        z-index: 9999;
+        margin: 0;
+        pointer-events: none;
+        -webkit-app-region: no-drag;
+        background: var(--bg);
+        color: var(--text);
+        box-shadow: 0 2px 8px rgba(0,0,0,.16);
+        opacity: .96;
+        will-change: transform;
+        transition: box-shadow .12s ease, opacity .12s ease;
+      }
+      .tab-ghost.active { background: var(--tab-active); color: var(--text); }
+      /* 脱离标签栏（松手就会开新窗口）：投影加重，像被拎起悬空。 */
+      .tab-ghost.detach {
+        opacity: 1;
+        box-shadow: 0 10px 26px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.18);
+      }
+      @media (prefers-color-scheme: dark) {
+        .tab-ghost { background: var(--bg-dark); color: var(--text-dark); }
+        .tab-ghost.active { background: var(--tab-active-dark); color: var(--text-dark); }
+      }
+      html.tab-dragging, html.tab-dragging * { cursor: grabbing !important; }
+      /* 拖出提示：指针离开标签栏时浮在栏中央（此时幽灵可能被下方内容视图盖住），
+       * 明确告诉用户「现在松手 = 独立窗口」。 */
+      .detach-hint {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 5;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--hover);
+        color: var(--text);
+        font-size: 11px;
+        line-height: 1.2;
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity .12s ease;
+      }
+      .detach-hint.on { opacity: 1; }
+      @media (prefers-color-scheme: dark) {
+        .detach-hint { color: var(--text-dark); }
+      }
       @media (prefers-color-scheme: dark) {
         .tab.active {
           background: var(--tab-active-dark);
@@ -396,12 +453,56 @@
       });
 
       // 拖出页签 → 独立窗口（首页固定位、不可拖：这里不启动拖拽，后端 detach_tab 也会拒绝）。
-      // 判定：按住非首页页签移动超过 6px 后，若在标签栏之外（下方内容区 / 窗口外）松手，
-      // 就以松手处的屏幕坐标调用 detach_tab。拖拽期间用 setPointerCapture 保证指针移出
-      // 标签栏 / 窗口后仍能收到 pointerup（WebView2 / Chromium 都支持）。
+      // 交互（顺滑感的关键）：
+      //   · 按住非首页页签移动超过 6px 才进入拖拽：克隆一个 fixed 幽灵（.tab-ghost）1:1 跟随指针，
+      //     原页签淡化留位（.dragging）。幽灵每帧只改 transform（合成层），不触发重排。
+      //   · 指针离开标签栏（.bar 矩形之外：下方内容区 / 窗口外）→ 幽灵加 .detach、原页签加
+      //     .detach-ready、标签栏浮出「松手创建独立窗口」提示；回到栏内则恢复。
+      //   · 松手时仍在栏内 = 取消；在栏外 → invoke("detach_tab", { label, x, y })（屏幕坐标决定
+      //     新窗口落点）。先用 setPointerCapture 保证移出窗口仍收得到 pointermove/up；捕获意外
+      //     丢失（拖拽中列表被重渲染摘掉等）/ 窗口失焦 / Esc 一律按取消收尾，不留卡住的幽灵。
       let drag = null;
+      let dragHint = null;
+      const DRAG_THRESHOLD = 6;
+      function isOutsideBar(x, y) {
+        const bar = tabsEl.closest(".bar");
+        const r = bar
+          ? bar.getBoundingClientRect()
+          : { top: 0, bottom: 38, left: 0, right: window.innerWidth };
+        return y < r.top || y > r.bottom || x < r.left || x > r.right;
+      }
+      function setDragCue(on) {
+        if (!drag) return;
+        drag.willDetach = on;
+        if (drag.ghost) drag.ghost.el.classList.toggle("detach", on);
+        if (on) {
+          if (!dragHint) {
+            dragHint = document.createElement("span");
+            dragHint.className = "detach-hint";
+            dragHint.textContent = "松手创建独立窗口";
+            const bar = tabsEl.closest(".bar");
+            if (bar) bar.appendChild(dragHint);
+          }
+          dragHint.classList.add("on");
+        } else if (dragHint) {
+          dragHint.classList.remove("on");
+        }
+      }
+      function startGhost(tab) {
+        const r = tab.getBoundingClientRect();
+        const g = tab.cloneNode(true);
+        g.classList.add("tab-ghost");
+        g.classList.remove("dragging", "detach-ready");
+        g.style.width = r.width + "px";
+        g.style.height = r.height + "px";
+        g.style.transform =
+          "translate3d(" + Math.round(r.left) + "px," + Math.round(r.top) + "px,0)";
+        document.body.appendChild(g);
+        return { el: g, ox: r.left, oy: r.top };
+      }
       tabsEl.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
+        suppressClick = false; // 新的一次按下：清掉上一次拖拽留下的吞 click 标记
+        if (drag || e.button !== 0) return;
         if (e.target.classList.contains("close")) return;
         const tab = e.target.closest(".tab");
         if (!tab || tab.classList.contains("home")) return;
@@ -412,47 +513,81 @@
           startX: e.clientX,
           startY: e.clientY,
           active: false,
+          willDetach: false,
+          ghost: null,
         };
         try { tab.setPointerCapture(e.pointerId); } catch (_) {}
+        // 捕获意外丢失（元素被重渲染摘掉 / 系统打断）：按取消收尾。
+        tab.addEventListener("lostpointercapture", () => {
+          if (drag && drag.el === tab) endDrag(null, true);
+        }, { once: true });
       });
       window.addEventListener("pointermove", (e) => {
         if (!drag || e.pointerId !== drag.pointerId) return;
         if (!drag.active) {
-          if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) < 6) return;
+          if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) < DRAG_THRESHOLD) return;
           drag.active = true;
           drag.el.classList.add("dragging");
+          drag.ghost = startGhost(drag.el);
+          document.documentElement.classList.add("tab-dragging");
+        }
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (drag.ghost) {
+          drag.ghost.el.style.transform =
+            "translate3d(" + (drag.ghost.ox + dx) + "px," + (drag.ghost.oy + dy) + "px,0)";
+        }
+        const outside = isOutsideBar(e.clientX, e.clientY);
+        if (outside !== drag.willDetach) {
+          setDragCue(outside);
+          drag.el.classList.toggle("detach-ready", outside);
         }
       });
       function endDrag(e, cancelled) {
-        if (!drag || e.pointerId !== drag.pointerId) return;
+        if (!drag) return;
         const d = drag;
         drag = null;
         try { d.el.releasePointerCapture(d.pointerId); } catch (_) {}
-        d.el.classList.remove("dragging");
-        if (!d.active) return;
+        d.el.classList.remove("dragging", "detach-ready");
+        if (d.ghost && d.ghost.el.parentNode) d.ghost.el.parentNode.removeChild(d.ghost.el);
+        document.documentElement.classList.remove("tab-dragging");
+        if (dragHint) dragHint.classList.remove("on");
+        if (!d.active || cancelled) return;
+        // 松手：吞掉紧随其后的那一次 click（否则拖出后还会顺带触发一次切换 / 关闭）。
         suppressClick = true;
-        setTimeout(() => { suppressClick = false; }, 0);
-        if (cancelled) return;
-        const bar = d.el.closest(".bar");
-        const rect = bar ? bar.getBoundingClientRect() : { top: 0, bottom: 38 };
-        const outside =
-          e.clientY < rect.top || e.clientY > rect.bottom ||
-          e.clientX < 0 || e.clientX > window.innerWidth;
-        if (outside) {
-          invoke("detach_tab", {
-            label: d.label,
-            x: Math.round(e.screenX),
-            y: Math.round(e.screenY),
-          }).catch(() => {});
-        }
+        setTimeout(() => { suppressClick = false; }, 250);
+        const outside = e && typeof e.clientX === "number"
+          ? isOutsideBar(e.clientX, e.clientY)
+          : d.willDetach;
+        if (!outside) return;
+        // 乐观反馈：先把原页签隐掉（页签「脱离」标签栏）；后端失败时还原，避免凭空消失。
+        d.el.style.visibility = "hidden";
+        const sx = e && typeof e.screenX === "number" ? e.screenX : 0;
+        const sy = e && typeof e.screenY === "number" ? e.screenY : 0;
+        invoke("detach_tab", { label: d.label, x: Math.round(sx), y: Math.round(sy) }).catch(() => {
+          d.el.style.visibility = "";
+        });
       }
-      window.addEventListener("pointerup", (e) => endDrag(e, false));
-      window.addEventListener("pointercancel", (e) => endDrag(e, true));
+      window.addEventListener("pointerup", (e) => {
+        if (drag && e.pointerId === drag.pointerId) endDrag(e, false);
+      });
+      window.addEventListener("pointercancel", (e) => {
+        if (drag && e.pointerId === drag.pointerId) endDrag(null, true);
+      });
+      window.addEventListener("blur", () => {
+        if (drag) endDrag(null, true);
+      });
 
       // Ctrl+W：关闭**当前激活**页签（与网页里那条通路同一个 close_tab 命令）。
       // ⚠️ 只在焦点落在标签栏（本页）时才有意义；焦点在网页里那条路由注入脚本（Tauri
       //    tab_keys.js）/ 主进程 before-input-event（Electron）接住。
       document.addEventListener("keydown", (e) => {
+        // Esc：取消正在进行的页签拖拽（幽灵收回、不触发拖出）。
+        if (e.key === "Escape" && drag) {
+          e.preventDefault();
+          endDrag(null, true);
+          return;
+        }
         // Ctrl+Tab / Ctrl+Shift+Tab：切换到下一个 / 上一个页签（循环，到首尾回绕）。
         // 双壳同名命令 cycle_tab（Tauri 在 tabs/ipc.rs，Electron 在 app-ipc.ts）；
         // Electron 的真实按键走主进程 before-input-event（preventDefault 后不会派发到这里），

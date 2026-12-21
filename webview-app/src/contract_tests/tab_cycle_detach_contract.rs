@@ -71,6 +71,24 @@ fn shell_html_wires_cycle_tab_and_detach_tab() {
         shell.contains("suppressClick"),
         "shell.html 必须吞掉拖拽结束后的那一次 click"
     );
+    // 丝滑拖拽（2026-12-18 复审）：拖动中要有跟随指针的幽灵 + 拖出态提示 + 取消兜底，
+    // 只把原页签变淡、松手才凭空出窗不算完整反馈。
+    assert!(
+        shell.contains("tab-ghost") && shell.contains("\"detach\""),
+        "shell.html 必须创建跟随指针的拖拽幽灵（.tab-ghost）并切换 .detach 拖出态"
+    );
+    assert!(
+        shell.contains("tab-dragging"),
+        "shell.html 拖拽期间必须挂全局抓取光标态（html.tab-dragging）"
+    );
+    assert!(
+        shell.contains("detach-hint"),
+        "shell.html 指针离开标签栏时必须浮出「松手创建独立窗口」提示"
+    );
+    assert!(
+        shell.contains("e.key === \"Escape\"") && shell.contains("lostpointercapture"),
+        "shell.html 拖拽必须支持 Esc / 指针捕获丢失取消（不留卡住的幽灵）"
+    );
 }
 
 /// Tauri：tab_keys.js 的事件字面量 ↔ Rust 常量 ↔ lib.rs 监听。
@@ -243,6 +261,22 @@ fn electron_cycle_and_detach_are_wired_on_both_focus_paths() {
     assert!(
         index.contains("onDetach:") && index.contains("createDetachedWindow("),
         "index.ts 必须给 TabManager 注入 onDetach（拖出页签建独立窗口）"
+    );
+    // 建窗显示时机：必须立即 show + focus，不得等 ready-to-show（远程页首帧慢 ⇒ 松手后空档）。
+    let detach_body = index
+        .split("function createDetachedWindow(")
+        .nth(1)
+        .expect("index.ts 必须定义 createDetachedWindow")
+        .split("function isContentSender(")
+        .next()
+        .expect("createDetachedWindow 之后必须能定位边界（isContentSender）");
+    assert!(
+        !detach_body.contains("ready-to-show"),
+        "createDetachedWindow 不得等 ready-to-show 才显示窗口（松手即出现）"
+    );
+    assert!(
+        detach_body.contains("win.show()") && detach_body.contains("win.focus()"),
+        "createDetachedWindow 建窗后必须立即 show() + focus()"
     );
     let spawn = strip_line_comments(ELECTRON_TAB_SPAWN);
     assert!(

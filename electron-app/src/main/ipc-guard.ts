@@ -14,6 +14,25 @@
 export interface SenderGate {
   /** 用于日志 / 报错的命令族名，如「窗口命令」「设置命令」 */
   label: string
+  /**
+   * 额外可信 sender 判据（如「从页签拖出的独立窗口」复用单窗口 preload 时）。
+   * 仍走本文件同一条放行 / 拒绝日志，不要另写一份 `if (...) return` 绕过。
+   */
+  alsoAllow?: (senderId: number) => boolean
+}
+
+/**
+ * 判定 sender 是否属于可信宿主：主宿主精确匹配，或命中调用方声明的额外可信面。
+ * 宿主尚未创建 / 已销毁（expectedId = null）时主宿主不成立，但仍认 alsoAllow
+ * （拖出窗口存在时主窗被销毁的过渡态）。
+ */
+export function isTrustedSender(
+  senderId: number,
+  expectedId: number | null,
+  alsoAllow?: (senderId: number) => boolean
+): boolean {
+  if (expectedId !== null && senderId === expectedId) return true
+  return alsoAllow ? alsoAllow(senderId) === true : false
 }
 
 /**
@@ -23,7 +42,7 @@ export interface SenderGate {
  * @param expectedId 期望的宿主 `webContents.id`；宿主尚未创建 / 已销毁时为 `null`（一律拒绝）
  */
 export function assertTrustedSender(senderId: number, expectedId: number | null, gate: SenderGate): void {
-  if (expectedId !== null && senderId === expectedId) return
+  if (isTrustedSender(senderId, expectedId, gate.alsoAllow)) return
   const expected = expectedId === null ? '无（宿主未就绪或已销毁）' : String(expectedId)
   console.warn(`[web2app] 拒绝${gate.label}（sender.id=${senderId}，期望=${expected}）`)
   throw new Error(`拒绝：${gate.label}只能由宿主页面发起`)

@@ -20,7 +20,7 @@ import type { AppConfig } from './config'
 import type { CredentialStore, SaveResult } from './credentials'
 import type { ResolvedTarget } from './navigate'
 import type { TabManager } from './tabs'
-import { assertTrustedSender } from './ipc-guard'
+import { assertTrustedSender, isTrustedSender } from './ipc-guard'
 import { canHistoryGoBack, canHistoryGoForward } from './page-behavior'
 
 export interface AppIpcDeps {
@@ -85,9 +85,7 @@ function expectedSenderId(deps: AppIpcDeps): number | null {
  * 页签命令（tabs:*）仍只认主窗壳页面（见 registerTabsIpc 的 assertShell）。
  */
 function isHostSender(id: number, deps: AppIpcDeps): boolean {
-  const main = expectedSenderId(deps)
-  if (main !== null && id === main) return true
-  return deps.isDetachedHost?.(id) ?? false
+  return isTrustedSender(id, expectedSenderId(deps), (sid) => deps.isDetachedHost?.(sid) ?? false)
 }
 
 function registerWindowIpc(deps: AppIpcDeps): void {
@@ -104,8 +102,10 @@ function registerWindowIpc(deps: AppIpcDeps): void {
   const assertPrivileged = (e: Electron.IpcMainInvokeEvent): void => {
     // 拖出的独立窗口复用单窗口 preload（标题栏三个按钮 + 设置入口），与主窗同等可信；
     // 其余 sender 一律走统一闸门（先记日志再抛错）。
-    if (deps.isDetachedHost?.(e.sender.id)) return
-    assertTrustedSender(e.sender.id, expectedSenderId(deps), { label: '窗口命令' })
+    assertTrustedSender(e.sender.id, expectedSenderId(deps), {
+      label: '窗口命令',
+      alsoAllow: (sid) => deps.isDetachedHost?.(sid) ?? false,
+    })
   }
 
   // ⚠️ 三个都用 handle（而不是 on）：调用失败要能变成 Promise rejection 传到页面，注入脚本
