@@ -97,6 +97,15 @@ cargo tauri build
 > 不需要这个兜底（例如内网强制预装运行时）可改成 `{"type":"skip"}` —— 但注意
 > `src/contract_tests/webview2_install_contract.rs` 会红灯，那是刻意的回归守卫。
 
+> **Windows 静态链接 CRT（2026-12-23）**：`.cargo/config.toml` 的 `[target.'cfg(windows)']`
+> 设了 `rustflags = ["-C", "target-feature=+crt-static"]` ⇒ `web2app.exe` / `resolve-tool.exe`
+> 不再导入 `VCRUNTIME140.dll`（干净 Windows 未装 VC++ 运行库时不会再以 `0xC0000135` 启动即死；
+> Tauri 主程序导入表仍保留 UWP 自带的 `api-ms-win-crt-*`，Win10+ 内置，无需运行库）。
+> ⚠️ cargo 配置按**工作目录**发现（不按 `--manifest-path`）：`cargo build` / `cargo tauri build`
+> 必须在 `webview-app/` 下执行；外部若设了 `RUSTFLAGS` 会**覆盖**本配置的 target rustflags
+> （workflow 设了会被 `windows_static_crt_contract` 守卫拦下）。Electron 侧 sidecar 从
+> `electron-app/` 调 cargo 读不到本配置，由 `electron-app/scripts/build-sidecar.mjs` 自行设同一开关。
+
 ## Android 构建
 
 ```bash

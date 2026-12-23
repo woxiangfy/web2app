@@ -9,6 +9,7 @@
  *   "tray_enabled": true,
  *   "minimize_on_close": false,
  *   "float_enabled": false,
+ *   "theme": "system",
  *   "window": { "x": 100, "y": 200, "width": 1100, "height": 650, "maximized": false },
  *   "float_window": { "x": 12, "y": 240, "width": 84, "height": 84, "edge": "left" }
  * }
@@ -16,7 +17,7 @@
  *
  * 契约四要素（改动任何一项都等于破坏双壳兼容，见 docs/electron-plan.md §3）：
  *   1. **字段名与嵌套结构**：`{ wake_hotkey: { ctrl, alt, shift, key }, tray_enabled,
- *      minimize_on_close, float_enabled }`；
+ *      minimize_on_close, float_enabled, theme }`；
  *      `key` 是 JS `KeyboardEvent.code`（`"Digit4"` / `"F1"` / `"KeyA"`）。
  *   2. **文件路径**：`<data_dir>\settings.json` —— **与 Tauri 版同一个规则、同一个位置**
  *      （`portable.ts` 已按 `config.json` 的 `data_dir` 解析出 `dataDir`，这里只拼文件名；
@@ -25,8 +26,9 @@
  *      ⚠️ `data_dir = ""`（系统默认目录）时两壳的「系统默认」不是同一个磁盘位置
  *      （Tauri `%LOCALAPPDATA%` / Electron `%APPDATA%`，见 `docs/packaging-config.md` §4.3 要点 4）
  *      ⇒ 该模式下这个文件各自落在自己那份数据目录里，属数据目录既有的、已文档化的差异。
- *   3. **默认值全关**：不设唤醒快捷键、不启用托盘、关闭即退出、不启用悬浮窗。
- *   4. **键序**：设置四键在前、`window`、`float_window` 在后（与 serde 的字段序一致），
+ *   3. **默认值全关 / 跟随系统**：不设唤醒快捷键、不启用托盘、关闭即退出、不启用悬浮窗、
+ *      `theme = "system"`。
+ *   4. **键序**：设置五键在前、`window`、`float_window` 在后（与 serde 的字段序一致），
  *      两壳写出来的字节形态必须一样（`writeDocument()` 统一规范化）。
  *
  * **2026-09-23 合并**：此前窗口几何单独占一个 `window-state.json`。现在只剩这一个文件，
@@ -64,6 +66,9 @@ const WINDOW_KEY = 'window'
 /** 文档里「悬浮小窗几何」那一段的键名（Tauri 侧 `store.rs` 的 `float_window` 字段）。 */
 export const FLOAT_WINDOW_KEY = 'float_window'
 
+/** 窗口主题偏好（与 Rust `model.rs::ThemeMode` 逐字一致：小写字符串）。 */
+export type ThemeMode = 'system' | 'light' | 'dark'
+
 export interface Settings {
   /** 显示 / 隐藏主窗口的全局快捷键 */
   wake_hotkey: Hotkey
@@ -73,6 +78,8 @@ export interface Settings {
   minimize_on_close: boolean
   /** 是否创建桌面悬浮小窗（仅 Windows 生效，其他平台持久化但无行为） */
   float_enabled: boolean
+  /** 窗口主题：跟随系统（默认）/ 强制浅色 / 强制深色 */
+  theme: ThemeMode
 }
 
 /** 与 `settings.rs::Settings::default()` 逐字段一致。 */
@@ -81,6 +88,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tray_enabled: false,
   minimize_on_close: false,
   float_enabled: false,
+  theme: 'system',
 }
 
 /**
@@ -152,6 +160,13 @@ export function parseHotkey(v: unknown): Hotkey {
   }
 }
 
+/** 解析主题偏好：只认 `system` / `light` / `dark`，其余（含缺省）一律回 `system`。 */
+export function parseTheme(v: unknown): ThemeMode {
+  if (typeof v !== 'string') return DEFAULT_SETTINGS.theme
+  const s = v.trim().toLowerCase()
+  return s === 'light' || s === 'dark' || s === 'system' ? s : DEFAULT_SETTINGS.theme
+}
+
 export function parseSettings(v: unknown): Settings {
   if (!v || typeof v !== 'object') return { ...DEFAULT_SETTINGS, wake_hotkey: { ...DEFAULT_HOTKEY } }
   const o = v as Record<string, unknown>
@@ -160,6 +175,7 @@ export function parseSettings(v: unknown): Settings {
     tray_enabled: toBool(o.tray_enabled, DEFAULT_SETTINGS.tray_enabled),
     minimize_on_close: toBool(o.minimize_on_close, DEFAULT_SETTINGS.minimize_on_close),
     float_enabled: toBool(o.float_enabled, DEFAULT_SETTINGS.float_enabled),
+    theme: parseTheme(o.theme),
   }
 }
 
@@ -193,11 +209,16 @@ export function mergeIncomingSettings(v: unknown, current: Settings): Settings {
       key: h.key === undefined ? fallback.key : toStr(h.key).trim(),
     }
   }
+  const themeOf = (x: unknown, fallback: ThemeMode): ThemeMode => {
+    if (x === undefined) return fallback
+    return x === 'light' || x === 'dark' || x === 'system' ? x : fallback
+  }
   return {
     wake_hotkey: hkOf(o.wake_hotkey, current.wake_hotkey),
     tray_enabled: bool(o.tray_enabled, current.tray_enabled),
     minimize_on_close: bool(o.minimize_on_close, current.minimize_on_close),
     float_enabled: bool(o.float_enabled, current.float_enabled),
+    theme: themeOf(o.theme, current.theme),
   }
 }
 
@@ -305,7 +326,7 @@ function readRawDocument(path: string): Record<string, unknown> {
 /**
  * 写整份文档。返回实际写入路径；写失败时抛出（调用方负责转成给用户看的错误）。
  *
- * ⚠️ 键序固定为「设置四键 → window → float_window」，与 Tauri 侧 `store.rs` 的 `DocOut`
+ * ⚠️ 键序固定为「设置五键 → window → float_window」，与 Tauri 侧 `store.rs` 的 `DocOut`
  *    字段序一致；格式对齐 `serde_json::to_string_pretty`（2 空格缩进），让两个壳写出来的
  *    文件在 diff / 人工查看时长得一样 —— 否则「同一个文件两版写出来的东西不同」会被当成
  *    bug 排查。

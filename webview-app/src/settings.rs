@@ -38,7 +38,7 @@ use crate::config::TITLE;
 /// 这里用 `pub use` 保留原路径 `crate::settings::{Settings, Hotkey}`：调用点（`lib.rs` 的
 /// `SettingsState`、`debug_log` 的启动信息、契约测试）无需改动，且语义上仍是「设置业务
 /// 拥有这套模型」。
-pub use crate::model::{Hotkey, Settings};
+pub use crate::model::{Hotkey, Settings, ThemeMode};
 
 /// `get_settings` 的返回形态：设置本体 + 只给界面看的进程内提示（不落盘）。
 ///
@@ -377,7 +377,7 @@ fn open_settings_window_on_main(app: &AppHandle) {
     let url = url::Url::parse("settings://localhost/").expect("构造 settings 协议 URL 失败");
     // build 失败必须留痕：这类错误此前被 `let _` 静默吞掉，用户侧只表现为「点齿轮没反应 /
     // 空白窗」，没有任何线索能区分「命令没调到」与「建窗失败」。
-    if let Err(e) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::CustomProtocol(url))
+    match WebviewWindowBuilder::new(app, "settings", WebviewUrl::CustomProtocol(url))
         // 标题用【显示名】TITLE 而不是【安装名】APP_NAME —— 这个标题是给用户看的
         //（无边框窗里系统不画它，但仍会出现在任务栏 / 任务视图与无障碍工具里）。
         .title(format!("设置 - {}", TITLE))
@@ -389,7 +389,11 @@ fn open_settings_window_on_main(app: &AppHandle) {
         .center()
         .build()
     {
-        dlog!("[settings] 设置窗创建失败：{e}");
+        Ok(window) => {
+            // 设置窗自身也要套用当前窗口主题（否则「深色主题下打开设置是白底」）。
+            apply_theme_to_window(&window, current_theme_mode(app));
+        }
+        Err(e) => dlog!("[settings] 设置窗创建失败：{e}"),
     }
 }
 
@@ -519,6 +523,11 @@ pub(crate) fn save_settings(
                 crate::floatwin::destroy_float_window(&app);
             }
         }
+        // 窗口主题：主题只影响外观、不会失败，放在落盘成功之后切换；
+        // 全部窗口（含已打开的设置窗自身 / 各 tab / 拖出窗）与悬浮球一并刷新。
+        if new_settings.theme != old.theme {
+            apply_theme_mode(&app, new_settings.theme);
+        }
     }
 
     // 4) 最后写内存态（临界区极小）。走到这里说明磁盘与运行期都已是新设置；
@@ -563,6 +572,51 @@ pub(crate) fn close_settings_window(app: tauri::AppHandle) {
     }
 }
 
+/// 把跨壳主题偏好翻译成 Tauri 的窗口主题（`None` = 跟随系统）。
+///
+/// Windows 上 `WebviewWindow::set_theme(Some(..))` 会经 tao 的 `ThemeChanged` 一路传到
+/// wry 的 `SetPreferredColorScheme`，因此 `prefers-color-scheme`（标题栏 / 加载层 / 壳页 /
+/// 设置页 / 页内查找条）与系统原生边框一起切换；`None` 恢复跟随系统。
+#[cfg(desktop)]
+pub(crate) fn theme_opt(mode: ThemeMode) -> Option<tauri::Theme> {
+    match mode {
+        ThemeMode::System => None,
+        ThemeMode::Light => Some(tauri::Theme::Light),
+        ThemeMode::Dark => Some(tauri::Theme::Dark),
+    }
+}
+
+/// 当前生效的主题偏好（内存态）。新窗口创建后调用 [`apply_theme_to_window`] 对齐主题。
+#[cfg(desktop)]
+pub(crate) fn current_theme_mode(app: &AppHandle) -> ThemeMode {
+    app.state::<SettingsState>()
+        .0
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .theme
+}
+
+/// 把主题偏好应用到单个窗口（新建窗口时调用，避免等下一次保存才生效）。
+#[cfg(desktop)]
+pub(crate) fn apply_theme_to_window(window: &tauri::WebviewWindow, mode: ThemeMode) {
+    if let Err(e) = window.set_theme(theme_opt(mode)) {
+        dlog!("[settings] 应用窗口主题失败：{e}");
+    }
+}
+
+/// 把主题偏好应用到全部已存在的窗口（设置页保存 / 启动收尾）。
+///
+/// 只遍历 `webview_windows()`：多页签宿主、各 tab 窗口、拖出的独立窗口、设置窗都在其中。
+/// 悬浮球是原生 Win32 窗口，不在其中，单独经 `floatwin` 同步（仅 Windows）。
+#[cfg(desktop)]
+pub(crate) fn apply_theme_mode(app: &AppHandle, mode: ThemeMode) {
+    for (_, window) in app.webview_windows() {
+        apply_theme_to_window(&window, mode);
+    }
+    #[cfg(windows)]
+    crate::floatwin::apply_theme_override(app, mode);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,6 +649,7 @@ mod tests {
             tray_enabled: true,
             minimize_on_close: true,
             float_enabled: true,
+            theme: ThemeMode::Dark,
             hotkey_notice: String::new(),
         };
         let json = serde_json::to_string(&s).unwrap();
@@ -604,6 +659,7 @@ mod tests {
         assert!(back.tray_enabled);
         assert!(back.minimize_on_close);
         assert!(back.float_enabled);
+        assert_eq!(back.theme, ThemeMode::Dark, "主题偏好必须随设置一起落盘");
     }
 
     // 旧版 settings.json 没有 float_enabled 字段：#[serde(default)] 必须兜成 false，
@@ -791,6 +847,7 @@ mod tests {
             tray_enabled: false,
             minimize_on_close: false,
             float_enabled: false,
+            theme: ThemeMode::System,
             hotkey_notice: String::new(),
         };
         assert!(fallback_invalid_hotkey(&mut s), "裸 F9 应触发回退");
@@ -812,6 +869,7 @@ mod tests {
             tray_enabled: true,
             minimize_on_close: false,
             float_enabled: true,
+            theme: ThemeMode::System,
             hotkey_notice: String::new(),
         };
         assert!(!fallback_invalid_hotkey(&mut s));

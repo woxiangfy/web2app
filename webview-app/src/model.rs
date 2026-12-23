@@ -17,6 +17,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 窗口主题偏好（跨壳契约：`"system"` / `"light"` / `"dark"`，缺省 `"system"`）。
+///
+/// 与 Electron 侧 `settings.ts::ThemeMode` 逐字一致：旧 `settings.json` 没有该字段时
+/// 按 `System` 解析（`#[serde(default)]`），不会让整份设置回默认。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// 跟随系统（默认）
+    #[default]
+    System,
+    /// 强制浅色
+    Light,
+    /// 强制深色
+    Dark,
+}
+
 /// 应用设置（持久化到 JSON）。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
@@ -30,6 +46,9 @@ pub struct Settings {
     /// `#[serde(default)]`：旧版 settings.json 没有这一字段时按 false 解析，不至于整份失效。
     #[serde(default)]
     pub float_enabled: bool,
+    /// 窗口主题：跟随系统（默认）/ 浅色 / 深色。旧版文件缺该字段时按 system 解析。
+    #[serde(default)]
+    pub theme: ThemeMode,
     /// 启动时检测到「主进程判为不合法」的旧快捷键后留下的提示（给人看的原因）。
     /// `#[serde(skip)]` ⇒ **不写进 settings.json**，也不从设置页的保存载荷里读；
     /// 只经 `get_settings` 的 `SettingsView` 发给设置页一次，保存成功后自然归空。
@@ -64,6 +83,8 @@ impl Default for Settings {
             minimize_on_close: false,
             // 默认【不启用】桌面悬浮小窗。
             float_enabled: false,
+            // 默认【跟随系统】主题。
+            theme: ThemeMode::System,
             // 进程内提示：默认没有。
             hotkey_notice: String::new(),
         }
@@ -86,6 +107,21 @@ mod tests {
         assert!(!s.float_enabled);
         assert!(s.tray_enabled);
         assert_eq!(s.wake_hotkey.key, "KeyQ");
+    }
+
+    /// 旧版 `settings.json` 缺 `theme` 时按跟随系统解析（与 Electron parseSettings 同语义）。
+    #[test]
+    fn missing_theme_defaults_to_system() {
+        let v: serde_json::Value = serde_json::json!({
+            "wake_hotkey": {"ctrl": false, "alt": false, "shift": false, "key": ""},
+            "tray_enabled": false,
+            "minimize_on_close": false,
+            "float_enabled": true
+        });
+        let s: Settings = serde_json::from_value(v).expect("旧文件必须仍可解析");
+        assert_eq!(s.theme, ThemeMode::System);
+        // 主题序列化为小写字符串，与 Electron 侧逐字一致
+        assert_eq!(serde_json::to_string(&ThemeMode::Dark).unwrap(), "\"dark\"");
     }
 
     /// `hotkey_notice` 是进程内提示：不落盘、也不从保存载荷里读。

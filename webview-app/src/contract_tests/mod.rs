@@ -23,6 +23,11 @@
 //!     只有 Android 目标才会 `error[E0603]`（2026-11-19 打包 red 的回归守卫）。
 //!   · `webview2_install_contract` —— 安装器显式声明嵌入 WebView2 引导器；绿色版启动守卫
 //!     必须早于 `tauri::Builder` 且探全三处注册表 + 固定运行时覆盖（2026-11-26）。
+//!   · `theme_and_findbar_contract` —— 窗口主题（跟随系统/浅色/深色，设置页 → 落盘后应用 →
+//!     全部窗口与悬浮球）与页内查找条（Ctrl+F，共用 `src/findbar.js`，双壳所有内容路径注入）。
+//!   · `windows_static_crt_contract` —— Windows 产物不依赖外部运行库（Tauri 侧走
+//!     `webview-app/.cargo/config.toml` 的 `cfg(windows)` 静态 CRT，Electron sidecar 走
+//!     `build-sidecar.mjs`；workflow 不得设 RUSTFLAGS 覆盖配置，2026-12-23）。
 //!
 //! 2026-10-03 从 lib.rs 整体迁出：入口文件不该混装数百行测试（既有架构评审 P1-1）。
 //! ⚠️ 子模块位于 `src/contract_tests/`，比被测文件低一级目录 ⇒ 各子模块内 `include_str!`
@@ -125,3 +130,9 @@ mod page_zoom_refresh_contract;
 
 #[cfg(test)]
 mod tab_cycle_detach_contract;
+
+#[cfg(test)]
+mod theme_and_findbar_contract;
+
+#[cfg(test)]
+mod windows_static_crt_contract;

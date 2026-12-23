@@ -66,6 +66,7 @@ export function registerAppIpc(deps: AppIpcDeps): () => void {
   registerTabsIpc(deps)
   registerBootstrapIpc(deps)
   registerTabExtraIpc(deps)
+  registerTabFindbarIpc(deps)
   const clearStaged = registerCredentialIpc(deps)
   registerAuthHandler(deps)
   // 返回「清掉待落盘暂存」的钩子：设置页「清除全部浏览数据」必须一起用 —— 否则一份仍在
@@ -291,6 +292,7 @@ function registerBootstrapIpc(deps: AppIpcDeps): void {
       extra: deps.bootstrap.extra,
       titlebarJs: deps.bootstrap.readInject('titlebar.js') ?? '',
       loadingJs: deps.bootstrap.readInject('loading.js') ?? '',
+      findbarJs: deps.bootstrap.readInject('findbar.js') ?? '',
     }
   })
 }
@@ -313,6 +315,24 @@ function registerTabExtraIpc(deps: AppIpcDeps): void {
       return
     }
     e.returnValue = deps.bootstrap.extra
+  })
+}
+
+/**
+ * 页签内容页取页内查找条脚本（Ctrl+F，见 `webview-app/src/findbar.js`）。
+ *
+ * 通道与 `w2a:tab-extra` 同性质：只下发一份公开的前端脚本（页签内容页本身就跑远程页面），
+ * 不涉及任何窗口能力；闸门同样只到「顶层框架」。脚本在 `tab-preload.ts` 里经
+ * `webFrame.executeJavaScript` 注入主世界（document-start 时机，与 Tauri init script 对齐）。
+ */
+function registerTabFindbarIpc(deps: AppIpcDeps): void {
+  ipcMain.on('w2a:tab-findbar', (e) => {
+    if (e.senderFrame !== e.sender.mainFrame) {
+      console.warn('[web2app] 拒绝子框架读取页内查找脚本')
+      e.returnValue = ''
+      return
+    }
+    e.returnValue = deps.bootstrap.readInject('findbar.js') ?? ''
   })
 }
 

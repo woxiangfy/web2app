@@ -64,10 +64,16 @@
    ⚠️ 它不是「锦上添花的第二个关闭按钮」：启用了托盘或悬浮图标后「关闭窗口」只等于隐藏，而**没有托盘时
    托盘的「退出」菜单项根本不存在** ⇒ 常驻后台的用户唯一的出口就是这里（Shift+F1 随时能打开本面板）。
    后端命令 `quit_app` = 托盘「退出」同一条 `app.exit(0)` 路径。
+7. **窗口主题**（2026-12-23）：下拉 `theme`，三值 `system`（跟随系统，默认）/ `light`（浅色）/ `dark`（深色），
+   落盘在 `settings.json` 顶层 `theme` 字段（旧文件缺字段按 `system` 解析）。保存后立即生效：Tauri 侧
+   `settings.rs::apply_theme_mode` 对全部已存在窗口 `set_theme(Some(Light|Dark))`（`system` 为 `None` 恢复
+   跟随系统），新建窗口（设置窗 / 页签 / 拖出窗 / 宿主窗）建后即套用，原生 Win32 悬浮球盘面经
+   `floatwin::apply_theme_override` 静态覆写同步重绘；Electron 侧写 `nativeTheme.themeSource`。标题栏、
+   标签栏、加载层、设置页与页内查找条都跟随 `prefers-color-scheme` 自动切换。
 
 > 设置保存在**数据目录**下（`<data_dir>\settings.json` —— `data_dir` 默认 `"data"` ⇒ `<exe 同级>\data\settings.json`，与 cookie / 缓存 / 日志同一个目录；`app_name` 默认 `Web2App`），为 JSON 文件，下次启动自动读取。
 > ⚠️ 2026-09-23 前它固定在 `%APPDATA%\<app_name>\`；那个旧位置现在只作**读取兜底**（升级兼容，不迁移不删除）。
-> ⚠️ 只有上面 1–4 项落在 `settings.json` 里；**第 5 项不落盘** —— 它是一次性动作，不是配置项。
+> ⚠️ 只有上面 1–4 项与第 7 项（窗口主题 `theme`）落在 `settings.json` 里；**第 5、6 项不落盘** —— 它们是一次性动作，不是配置项。
 > ⚠️ **窗口几何也在这同一个 `settings.json` 的 `window` 段里**（2026-09-23 起；
 > 此前单独占一个 `window-state.json`，该文件已不再读写，可手工删除）；**悬浮球几何在 `float_window` 段**
 > （v1.67 起：`{x,y,width,height,edge}`，物理像素，`edge` 为 `none`/`left`/`right`/`top`/`bottom`，
@@ -75,7 +81,7 @@
 > 三个写入方（设置页保存 / 关窗记主窗几何 / 悬浮球拖动与退出）一律走 `src/store.rs` 的**读-改-写**，互不覆盖。
 > 写盘是**原子的**（同目录临时文件 → `sync_all` → rename，与 Electron 侧 `writeDocument` 同策略）：
 > 写一半被杀 / 断电不会留下截断的 `settings.json` —— 否则下次启动整份解析失败，
-> 四个设置项与主窗 / 悬浮球几何会一起被回默认值，**且不报错**。
+> 设置项与主窗 / 悬浮球几何会一起被回默认值，**且不报错**。
 > ⚠️ 兜底再补一层（2026-11-07）：**顶层 JSON 损坏时先把原文件改名保留为 `settings.json.bad`
 > 再回默认值**（重名依次 `.bad.1`、`.bad.2`…，不覆盖上一次现场），备份失败只记日志、仍照常启动。
 > 否则紧接着的读-改-写会把那份损坏文件覆盖掉，用户的原始内容就永久没了。

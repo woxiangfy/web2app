@@ -18,6 +18,7 @@ function settings(over: Partial<Settings>): Settings {
     tray_enabled: false,
     minimize_on_close: false,
     float_enabled: false,
+    theme: 'system',
     ...over,
   }
 }

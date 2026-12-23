@@ -10,6 +10,7 @@
 import {
   app,
   BrowserWindow,
+  nativeTheme,
   protocol,
   screen,
   type WebPreferences,
@@ -927,6 +928,9 @@ const settingsCtl = createSettingsController({
   toggleFloatWindow,
   // 进程级副作用的实现注入（2026-11-18 架构复查）：控制器零 Electron 依赖、
   // 回滚矩阵可被 node:test 钉住，这里接真实现（shortcuts / tray / float-window）。
+  applyTheme: (mode) => {
+    nativeTheme.themeSource = mode
+  },
   applyWakeHotkey: (h, handler) => applyWakeHotkey(h, handler),
   createTray,
   destroyTray,
@@ -1072,6 +1076,10 @@ if (!gotLock) {
     console.log(
       `[web2app] 窗口几何：${plan.reason}${ws.source ? `  ← ${ws.source}` : ''}`
     )
+
+    // 窗口主题：必须在建窗之前写入 `nativeTheme.themeSource`，否则首个窗口先按系统主题
+    // 渲染一帧再切换；所有窗口（含设置窗 / 悬浮球页）的 `prefers-color-scheme` 都由它驱动。
+    nativeTheme.themeSource = runtimeSettings.theme
 
     mainWindow = createWindow(!PROBE, plan)
     // 启动摘要（布局与文案见 startup-log.ts；这里只把取值算好传进去）

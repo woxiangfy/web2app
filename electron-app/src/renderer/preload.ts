@@ -50,6 +50,8 @@ interface Bootstrap {
   /** 注入脚本源码（单一真源：webview-app/src/*.js） */
   titlebarJs: string
   loadingJs: string
+  /** 页内查找条（Ctrl+F，双壳共用单一真源） */
+  findbarJs: string
 }
 
 /** 暴露给顶层页面的白名单窗口桥形状（仅供类型约束，勿往里加方法）。 */
@@ -167,6 +169,7 @@ function installInjectScripts(boot: Bootstrap): void {
   if (isInternalPage()) return
   runInject('titlebar.js', boot.titlebarJs)
   runInject('loading.js', boot.loadingJs)
+  runInject('findbar.js', boot.findbarJs)
 }
 
 // ---- password-manager:begin（本段在 preload.ts / tab-preload.ts 中逐字一致，由 test/password-contract.test.ts 锁）----

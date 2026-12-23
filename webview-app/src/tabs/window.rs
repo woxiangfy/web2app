@@ -362,7 +362,9 @@ pub(crate) fn spawn_tab_with_target(
         // 文档就绪标记：真实网页文档创建时回传（本地占位页早退；下载响应不产生文档 ⇒
         // 什么都不发）。Rust 侧据此区分「页面」与「只为下载而开的空页签」，下载落盘 /
         // 取消后自动关掉后者（见 close_tab_after_download）。
-        .initialization_script(include_str!("../tab_doc_ready.js"));
+        .initialization_script(include_str!("../tab_doc_ready.js"))
+        // 页内查找条（Ctrl+F）：与主窗口 / 拖出窗同一份 `src/findbar.js`。
+        .initialization_script(include_str!("../findbar.js"));
 
     // 建窗即给出与宿主内容区一致的初始**客户区**尺寸（逻辑像素；外框偏移由 tao 的
     // set_inner_size 自行补偿，位置由 relayout 负责），避免首帧尺寸错误。
@@ -432,7 +434,11 @@ pub(crate) fn spawn_tab_with_target(
     // 建窗后无需持有句柄——后续导航 / 布局通过 get_webview_window(label) 重新获取。
     // 建窗失败：回滚上面写入的占位登记，保持列表与真实窗口一致。
     let _window = match window.build() {
-        Ok(w) => w,
+        Ok(w) => {
+            // 新 tab 窗口按当前设置套用窗口主题（含 `prefers-color-scheme`）。
+            crate::settings::apply_theme_to_window(&w, crate::settings::current_theme_mode(app));
+            w
+        }
         Err(e) => {
             unregister_tab(app, &label);
             return Err(format!("创建 tab 窗口失败：{e}"));
@@ -694,7 +700,8 @@ pub(super) fn detach_tab_inner(
         .initialization_script(include_str!("../dnd_polyfill.js"))
         .decorations(false)
         .zoom_hotkeys_enabled(true)
-        .initialization_script(include_str!("../titlebar.js"));
+        .initialization_script(include_str!("../titlebar.js"))
+        .initialization_script(include_str!("../findbar.js"));
     if let (Some(x), Some(y)) = (screen_x, screen_y) {
         let (px, py) = detached_window_pos(app, x, y, 1100.0, 650.0);
         wb = wb.position(px, py);
@@ -707,6 +714,7 @@ pub(super) fn detach_tab_inner(
     }
 
     let detached = wb.build().map_err(|e| format!("创建独立窗口失败：{e}"))?;
+    crate::settings::apply_theme_to_window(&detached, crate::settings::current_theme_mode(app));
     {
         let state = app.state::<TabManager>();
         state
@@ -1142,6 +1150,7 @@ pub(crate) fn create_host_window(app: &tauri::AppHandle) -> Result<WebviewWindow
     let host = builder
         .build()
         .map_err(|e| format!("创建宿主窗口失败：{e}"))?;
+    crate::settings::apply_theme_to_window(&host, crate::settings::current_theme_mode(app));
 
     // 宿主窗口拖动 / 缩放 / 换显示器（DPI 变化）/ 最小化 / 恢复时，tab 窗口跟随。
     // 注意：`on_window_event` 返回 `()`，不能写 `let _ = ...`（会触发 clippy::let_unit_value）。

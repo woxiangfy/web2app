@@ -21,8 +21,8 @@
       见 webview-app/capabilities/settings-window.json）。
     · 底部操作区固定：内容再多，保存按钮也不会被滚出视野。
   ⚠️ 元素 id（hkCurrent / captureBtn / hkCtrl / hkAlt / hkShift / keySelect / hkPreview /
-     hkStatus / trayEnabled / minimizeOnClose / floatEnabled / showFloatBtn / quitBtn /
-     clearDataBtn / saveBtn / closeBtn / status）是与脚本、探针的接口，改名要同步改。
+     hkStatus / trayEnabled / minimizeOnClose / floatEnabled / themeSelect / showFloatBtn /
+     quitBtn / clearDataBtn / saveBtn / closeBtn / status）是与脚本、探针的接口，改名要同步改。
 
   唤醒快捷键的交互（2026-11-03 重做，起因：使用者指「手动选择」分不清组合键还是单键）：
     · 词表只有一种：**组合键 = 修饰键（Ctrl / Alt / Shift 至少一个）+ 主键**；空主键 = 不设置。
@@ -303,6 +303,20 @@
 
       <div class="card">
         <div class="row">
+          <div class="label">窗口主题</div>
+          <div class="ctrl">
+            <select id="themeSelect" title="窗口主题">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+          <div class="sub">默认跟随系统的深浅色设置，也可固定为浅色或深色。保存后立即生效（标题栏、标签栏、设置页与页内查找条同步切换）。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
           <label class="chk"><input type="checkbox" id="trayEnabled"/> 启用系统托盘图标</label>
           <label class="chk"><input type="checkbox" id="minimizeOnClose"/> 关闭窗口时最小化到托盘</label>
           <div class="sub">默认关闭窗口即退出程序。勾选“启用系统托盘图标”并勾选“最小化到托盘”后，关闭窗口会隐藏到托盘而非退出；勾选“启用桌面悬浮图标”后，关闭窗口会隐藏到悬浮图标（点图标即唤回）。隐藏后要真正结束程序，用下方的“退出程序”。</div>
@@ -535,6 +549,7 @@
       document.getElementById("trayEnabled").checked = s.tray_enabled;
       document.getElementById("minimizeOnClose").checked = s.minimize_on_close;
       document.getElementById("floatEnabled").checked = !!s.float_enabled;
+      document.getElementById("themeSelect").value = s.theme || "system";
     } catch (e) {
       loadFailed = true;
       const btn = document.getElementById("saveBtn");
@@ -642,7 +657,8 @@
       wake_hotkey: captured,
       tray_enabled: document.getElementById("trayEnabled").checked,
       minimize_on_close: document.getElementById("minimizeOnClose").checked,
-      float_enabled: document.getElementById("floatEnabled").checked
+      float_enabled: document.getElementById("floatEnabled").checked,
+      theme: document.getElementById("themeSelect").value
     };
     try {
       // Tauri generate_handler 会把 Rust 的 snake_case 参数名转为 camelCase，
@@ -660,8 +676,8 @@
       // 文案按**实际存下去的东西**说话：未设置快捷键时不该说「快捷键立即生效」
       setStatus(
         payload.wake_hotkey.key
-          ? "已保存。快捷键立即生效；托盘 / 最小化选项将在下次相关操作时生效。"
-          : "已保存：未设置唤醒快捷键（托盘 / 最小化选项将在下次相关操作时生效）。",
+          ? "已保存。快捷键与窗口主题立即生效；托盘 / 最小化选项将在下次相关操作时生效。"
+          : "已保存：未设置唤醒快捷键（窗口主题立即生效；托盘 / 最小化选项将在下次相关操作时生效）。",
         "ok"
       );
     } catch (e) {

@@ -1003,6 +1003,40 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   p.check('P13 页签模式：表单后插入不点击也自动填充', pwdLate, '4s 内未填充')
   rmSync(pwdFile, { force: true })
 
+  // ---------- P13b：页签内容页也注入了页内查找条（Ctrl+F） ----------
+  // 页签内容页不挂 preload.ts，走独立的 `w2a:tab-findbar` 通道 + tab-preload 执行；
+  // 这条断言钉住「页签模式下 Ctrl+F 并非静默失效」。
+  const tabFind = JSON.parse(
+    (await pwc.executeJavaScript(
+      `(() => {
+        const marker = document.createElement('span');
+        marker.id = '__w2a_find_probe__';
+        marker.textContent = 'w2aFindProbeToken';
+        document.body.appendChild(marker);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
+        const host = document.getElementById('__web2app_findbar__');
+        const countEl = host && host.shadowRoot && host.shadowRoot.querySelector('.w2f-count');
+        window.__web2appFind.search('w2aFindProbeToken');
+        const countText = countEl ? countEl.textContent : null;
+        const highlighted = !!(window.CSS && CSS.highlights && CSS.highlights.get('web2app-find-current'));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const closed = !document.getElementById('__web2app_findbar__');
+        marker.remove();
+        return JSON.stringify({
+          installed: window.__web2appFindInstalled === true,
+          host: !!host, count: countText, highlighted, closed,
+        });
+      })()`,
+      true
+    )) as string
+  ) as { installed: boolean; host: boolean; count: string | null; highlighted: boolean; closed: boolean }
+  p.check(
+    'P13b 页签内容页查找条：Ctrl+F 打开、搜索 1/1、高亮生效、Esc 关闭',
+    tabFind.installed && tabFind.host && tabFind.count === '1/1' &&
+      tabFind.highlighted && tabFind.closed,
+    JSON.stringify(tabFind)
+  )
+
   // ---------- P17：Ctrl+Tab 切换页签 + 拖出页签成独立窗口（首页不可拖） ----------
   // 双壳同名契约：shell.html 的 invoke("cycle_tab" / "detach_tab")；Electron 真实按键
   // 走 before-input-event（内容视图 + 壳页面两条焦点路径），合成 keydown 直达 shell.html。

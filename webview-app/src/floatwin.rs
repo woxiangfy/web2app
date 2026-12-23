@@ -152,6 +152,16 @@ pub(crate) use native::{
     ball_hwnd, ball_rect, ball_scale, ball_visible, cursor_screen_pos, monitor_bounds_at,
     primary_monitor_bounds,
 };
+/// 把设置里的窗口主题应用到悬浮球盘面（仅 Windows 原生球实现）。
+pub(crate) fn apply_theme_override(app: &tauri::AppHandle, mode: crate::model::ThemeMode) {
+    let light = match mode {
+        crate::model::ThemeMode::System => None,
+        crate::model::ThemeMode::Light => Some(true),
+        crate::model::ThemeMode::Dark => Some(false),
+    };
+    // 球窗是原生 Win32 分层窗口，重绘必须回到主线程（与建窗 / 销毁同一条队列）。
+    on_main(app, move |_| native::set_theme_override(light));
+}
 
 // ===========================================================================
 // 对外入口（设置命令 / 托盘 / 启动 / 退出 / 关闭语义 调用）

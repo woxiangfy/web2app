@@ -1,0 +1,18 @@
+# Windows 目标静态链接 MSVC CRT（2026-12-23）
+#
+# 背景：默认动态 CRT 会让 Rust 编译出的 exe 导入 `VCRUNTIME140.dll` + `api-ms-win-crt-*`；
+# 干净 Windows（未装 VC++ 2015-2022 运行库）加载期即以 0xC0000135（STATUS_DLL_NOT_FOUND）退出。
+# 2026-12-23 某台用户电脑 Electron 版 sidecar 先踩到（code=3221225781），同源排查发现 Tauri 主程序
+# 与 resolve-tool 是同一套 toolchain / 同一默认链接方式，故在这里统一关掉这个依赖。
+#
+# 用 `cfg(windows)` 而不是写死 triple：x64 / ARM64 Windows 宿主都覆盖；Linux / Android 交叉编译不受影响。
+# `cdylib` + `+crt-static` 在 MSVC 目标下可正常产出（本机最小实验已验证），不会破坏 webview-app 的
+# `crate-type = ["staticlib", "cdylib", "rlib"]`。
+#
+# ⚠️ cargo 配置按「cargo 的工作目录向上」发现，不按 --manifest-path：
+#    - Tauri 主程序 / `cargo test` / `cargo tauri build`（cwd = webview-app/）→ 读本文件，生效；
+#    - Electron 的 sidecar 从 electron-app/ 调 `cargo build --manifest-path ../webview-app/Cargo.toml`
+#      → 读不到本文件，由 `electron-app/scripts/build-sidecar.mjs` 自行用 RUSTFLAGS 设同一开关。
+#    - 若外部环境已设 RUSTFLAGS（会覆盖本文件的 target rustflags），需自行带上 `target-feature=+crt-static`。
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]

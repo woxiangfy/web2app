@@ -44,6 +44,7 @@ const SEED = {
   tray_enabled: true,
   minimize_on_close: true,
   float_enabled: true,
+  theme: 'dark',
   window: { x: 1, y: 2, width: 800, height: 600, maximized: true },
   float_window: { x: 3, y: 4, width: 84, height: 84, edge: 'left' },
 }
@@ -67,11 +68,13 @@ test('saveSettings：只替换设置段，两段几何原样保留', async () =>
     tray_enabled: false,
     minimize_on_close: false,
     float_enabled: false,
+    theme: 'dark' as const,
   })
   const out = readRaw(loc)
   assert.deepEqual(out.window, SEED.window, 'window 段被设置保存抹掉了')
   assert.deepEqual(out.float_window, SEED.float_window, 'float_window 段被设置保存抹掉了')
   assert.equal(out.tray_enabled, false)
+  assert.equal(out.theme, 'dark')
   assert.deepEqual(out.wake_hotkey, { ctrl: true, alt: false, shift: false, key: 'F1' })
 })
 
@@ -105,7 +108,7 @@ test('updateDocument(float_window)：只替换 float_window 段，其余原样�
 
 // ---------- ④ 键序固定 + 原子写无临时文件残留 ----------
 
-test('writeDocument 经 updateDocument：键序「设置四键 → window → float_window」且无 tmp 残留', async () => {
+test('writeDocument 经 updateDocument：键序「设置五键 → window → float_window」且无 tmp 残留', async () => {
   const { updateDocument } = await ready
   const { loc, dir } = makeLoc()
   seed(loc)
@@ -113,7 +116,7 @@ test('writeDocument 经 updateDocument：键序「设置四键 → window → fl
   const out = readRaw(loc)
   assert.deepEqual(
     Object.keys(out),
-    ['wake_hotkey', 'tray_enabled', 'minimize_on_close', 'float_enabled', 'window', 'float_window'],
+    ['wake_hotkey', 'tray_enabled', 'minimize_on_close', 'float_enabled', 'theme', 'window', 'float_window'],
     '键序与 Tauri 侧 store.rs::DocOut 字段序不一致'
   )
   // 原子写：临时文件必须已被 rename 收走（坏了会留下 .tmp-*）。
@@ -155,6 +158,7 @@ test('mergeIncomingSettings：只提交三个开关时，wake_hotkey 原样保�
     tray_enabled: true,
     minimize_on_close: true,
     float_enabled: true,
+    theme: 'system' as const,
   }
   // 兜底设置页（FALLBACK_HTML）的提交形态：没有 wake_hotkey 这个键。
   const next = mergeIncomingSettings(
@@ -174,6 +178,7 @@ test('mergeIncomingSettings：整份提交按页面值生效；hotkey 缺修饰�
     tray_enabled: false,
     minimize_on_close: false,
     float_enabled: false,
+    theme: 'system' as const,
   }
   const full = mergeIncomingSettings(
     {
@@ -199,6 +204,7 @@ test('mergeIncomingSettings：非对象入参 / 结构坏掉的 hotkey 一律沿
     tray_enabled: true,
     minimize_on_close: false,
     float_enabled: true,
+    theme: 'dark' as const,
   }
   assert.deepEqual(mergeIncomingSettings(null, cur), cur)
   assert.deepEqual(mergeIncomingSettings(undefined, cur), cur)
@@ -215,11 +221,39 @@ test('mergeIncomingSettings：显式提交但类型不对的布尔按严格语�
     tray_enabled: true,
     minimize_on_close: true,
     float_enabled: true,
+    theme: 'light' as const,
   }
   const next = mergeIncomingSettings({ tray_enabled: 'true', minimize_on_close: 1 }, cur)
   assert.equal(next.tray_enabled, false, '字符串 "true" 不得当成 true（与旧 normalizeIncoming 一致）')
   assert.equal(next.minimize_on_close, false)
   assert.equal(next.float_enabled, true, '未提交的字段沿用当前值')
+})
+
+// ---------- ⑥b 主题偏好：默认 system、只认三个合法值、缺省字段沿用当前 ----------
+
+test('parseTheme：缺省 / 非法值回落 system，合法值原样保留', async () => {
+  const { parseTheme, parseSettings } = await ready
+  assert.equal(parseTheme(undefined), 'system')
+  assert.equal(parseTheme(''), 'system')
+  assert.equal(parseTheme('blue'), 'system')
+  assert.equal(parseTheme('Dark'), 'dark')
+  assert.equal(parseTheme('light'), 'light')
+  assert.equal(parseSettings({}).theme, 'system')
+  assert.equal(parseSettings({ theme: 'dark' }).theme, 'dark')
+})
+
+test('mergeIncomingSettings：缺省 theme 沿用当前值（兜底页不得把深色重置成跟随系统）', async () => {
+  const { mergeIncomingSettings } = await ready
+  const cur = {
+    wake_hotkey: { ctrl: false, alt: false, shift: false, key: '' },
+    tray_enabled: false,
+    minimize_on_close: false,
+    float_enabled: false,
+    theme: 'dark' as const,
+  }
+  assert.equal(mergeIncomingSettings({ tray_enabled: true }, cur).theme, 'dark')
+  assert.equal(mergeIncomingSettings({ theme: 'light' }, cur).theme, 'light')
+  assert.equal(mergeIncomingSettings({ theme: 'bogus' }, cur).theme, 'dark')
 })
 
 // ---------- ⑦ 兜底设置页提交形态回归守卫（H-2） ----------

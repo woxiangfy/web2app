@@ -34,6 +34,21 @@ if (window.self === window.top) {
   if (obj && typeof obj === 'object' && Object.keys(obj).length > 0) {
     contextBridge.exposeInMainWorld('web2appExtra', obj)
   }
+  // 页内查找条（Ctrl+F）：内容页没有 preload.ts 的 bootstrap 注入，单独同步拉一次脚本源码
+  // （只包含前端逻辑、无任何窗口能力），在主世界执行。失败不阻断页面加载。
+  try {
+    const findbarJs = ipcRenderer.sendSync('w2a:tab-findbar') as unknown
+    if (typeof findbarJs === 'string' && findbarJs) {
+      const ret = webFrame.executeJavaScript(findbarJs, true) as unknown
+      if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+        ;(ret as Promise<unknown>).catch((e: unknown) => {
+          console.warn('[web2app] 页内查找条注入失败：', e)
+        })
+      }
+    }
+  } catch {
+    /* 主进程未注册 / 页签即将销毁：忽略（只是没有 Ctrl+F 查找条） */
+  }
   installPasswordManager()
 }
 

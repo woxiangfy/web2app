@@ -42,6 +42,16 @@ electron-builder 的包管理器检测落空、回退到环境变量判断）。
 ⚠️ `pack` / `dist` / `probe` 都会先跑 `pnpm run sidecar`：sidecar 是**必需组件**，
 缺了它「本地反向代理」与「域名解析」两种配置都起不来。
 
+⚠️ **sidecar 必须静态链接 CRT（2026-12-23）**：`pnpm run sidecar` = `node scripts/build-sidecar.mjs`，
+对 `-p w2a-proxy` 单次构建加 `RUSTFLAGS="-C target-feature=+crt-static"`，编完用
+`scripts/pe-imports.cjs` 解析导入表并复核 —— 只要还导入 `VCRUNTIME*.dll` / `MSVCP*.dll` /
+`api-ms-win-crt-*` / `ucrtbase.dll` 就**构建失败**。原因：默认动态 CRT 的产物在干净 Windows
+（没装 VC++ 2015-2022 运行库）上加载期直接以 `0xC0000135` 退出，页面上表现为
+「本地代理组件启动失败：sidecar 在握手前退出（code=3221225781）」（Electron 壳自身只依赖系统
+DLL，所以壳能开、只有 sidecar 死，开发机/CI 装过运行库完全无感）。**不要绕过本脚本裸跑
+`cargo build -p w2a-proxy`**，也**不要**把 `crt-static` 写进全局 `.cargo/config.toml`
+（会波及 workspace 里 `webview-app` 的 `cdylib` 目标）。守卫：`test/sidecar-crt.test.ts`。
+
 ⚠️ `start` / `smoke` / `probe` 三个命令都经 `scripts/launch.cjs` 拉起，**不要直接 `npx electron .`** ——
 原因见 [probe-sidecar.md](probe-sidecar.md)。
 （`shot` / `lab` / `diag` 各自 `spawn` Electron，脚本内自行清理 `ELECTRON_RUN_AS_NODE`。）
@@ -55,6 +65,7 @@ electron-builder 的包管理器检测落空、回退到环境变量判断）。
 | 目录里已有 `release/` 时构建报删除失败 | 环境可能拦截删除（如 agent 沙箱的 safe-delete 策略） | 换输出目录：`npx electron-builder --win -c.directories.output=<新目录>` |
 | 单文件版双击后是空白官网/`example.com` | 包内 **`app.asar` 里没有 `out/config.json`**（打包前漏了 `pnpm run stage` / 漏了 `pnpm run build`） | 配置已随 asar 进包，**不再**支持放 exe 旁边覆盖；重跑 `build` + `stage` 再打包。CI 侧由 `scripts/check-asar-config.cjs` 硬断言兜底 |
 | **改了注入脚本、重新打包后「现象依旧」** | 双击的是**旧产物**：`release/` 下 zip / portable / 解压目录多份并存，旧文件不会被自动清理 | 见下节「先确认跑的是哪一版包」——先核对 sha256 与运行痕迹 mtime，再动代码 |
+| 某台电脑报「本地代理组件启动失败：sidecar 在握手前退出（code=3221225781 signal=null）」 | `3221225781` = `0xC0000135`（`STATUS_DLL_NOT_FOUND`）= sidecar 加载期缺 DLL（旧包动态 CRT 的 `VCRUNTIME140.dll`）；Electron 主程序不依赖它，所以只有这台「壳能开、sidecar 死」 | 临时：装 VC++ 2015-2022 x64 运行库（`https://aka.ms/vs/17/release/vc_redist.x64.exe`），或把好机器的 `C:\Windows\System32\vcruntime140.dll` 拷到 `<安装目录>\resources\sidecar\`。根治：用新版 `pnpm run sidecar` 重出包（静态 CRT，导入表已无 VCRUNTIME）；验证 `w2a-proxy.exe --help` 能打印用法 |
 
 ### 手动打包（推荐为每个应用出一份包）
 

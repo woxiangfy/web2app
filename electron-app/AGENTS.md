@@ -30,7 +30,7 @@ pnpm run typecheck   # 只做类型检查（不能代替 build）
 pnpm run build       # 只编译到 out/
 pnpm run unit        # 纯函数单测（node:test，毫秒级）
 
-pnpm run sidecar     # 编出 ../webview-app/target/release/w2a-proxy.exe
+pnpm run sidecar     # 编出 ../webview-app/target/release/w2a-proxy.exe（脚本静态链接 CRT + 导入表复核，勿裸 cargo build）
 pnpm run stage       # 打包前置：铺 build/icon.ico 与 out/config.json
 pnpm run prune       # 打包前置：剔除 out/ 下的探针产物（probe*、tabs-probe-preload）
 pnpm run smoke       # 冒烟自检（内部强制 debug=true），退出码即结论
@@ -52,7 +52,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
    `ELECTRON_RUN_AS_NODE` 会让 Electron 以纯 Node 身份启动，报错位置却在本项目代码里（见 [probe-sidecar.md](docs/probe-sidecar.md)）。
 2. **改配置 / 注入脚本后必须重新打包**：`out/config.json` 与 `out/inject/*` 都随 `app.asar` 分发，没有「只换注入脚本」的路径。
 3. **`typecheck` 不能代替 `build`**：tsc 默认「有错也照样输出」，打包会把半成品封进 asar。
-4. **单一真源与本壳共用**：`titlebar.js` / `loading.js` / `splash.html` / `settings.html` / `proxy.rs` / `resolve.rs` ——
+4. **单一真源与本壳共用**：`titlebar.js` / `loading.js` / `findbar.js` / `splash.html` / `settings.html` / `proxy.rs` / `resolve.rs` ——
    改动后跑 `probe`（唯一能发现「另一个壳被带坏」的手段）。
 5. **设置页命令名三处逐字一致**：`settings.html` 字面量 / `settings-preload.ts` 白名单 / 主进程 IPC 名。
 6. **`settings.json` 三个写入方一律读-改-写**（`saveSettings` / `saveWindowState` / `persistGeometry`（主窗）/
@@ -94,7 +94,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
    再写 `app.isPackaged ? … : …` 三元；判据用 `app.isPackaged`，**不是**「文件是否存在」（`stage`
    会在开发目录生成 `out/inject/`）。导航失败文案 / 内部页判定同理：`nav-text.ts` 单一真源。
 17. **preload 不得相对 require**：`preload.ts` / `shell-preload.ts` / `settings-preload.ts` /
-   `tab-preload.ts`（页签内容页最小 preload，注入 `window.web2appExtra` + 网页登录账号密码管理）都跑在
+   `tab-preload.ts`（页签内容页最小 preload，注入 `window.web2appExtra` + 页内查找条 `findbar.js`（经 `w2a:tab-findbar`）+ 网页登录账号密码管理）都跑在
    `sandbox: true` 渲染进程里（Electron 45 起 `require` **只放行 `electron`**，`events` / `timers` / `url`
    三个 shim 与 `Buffer` / `setImmediate` / `clearImmediate` 全局一并移除）。需要共享的桥逻辑
    只能在**文件内**分块，跨文件的形状一致性由 `test/preload-contract.test.ts` 锁（不抽共享模块）；
@@ -175,6 +175,8 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 
 | 日期 | 摘要 |
 |---|---|
+| 2026-12-23 | **sidecar 改静态链接 CRT（去掉 `VCRUNTIME140.dll` 依赖）**：某台干净 Windows 报「sidecar 在握手前退出（code=3221225781 / 0xC0000135）」，根因是 `w2a-proxy.exe` 动态 CRT 导入 `VCRUNTIME140.dll`；`pnpm run sidecar` 改走 `scripts/build-sidecar.mjs`（`RUSTFLAGS` 仅本次 `-p w2a-proxy` 加 `+crt-static`，编完用 `scripts/pe-imports.cjs` 复核导入表，命中运行库即失败）。新单测 `test/sidecar-crt.test.ts`（4 条，合成 PE + 接线守卫）；unit **257/257**、typecheck ✅。详见 [docs/build-package.md](docs/build-package.md) 与 [../docs/changes/2026-12-23.md](../docs/changes/2026-12-23.md) |
+| 2026-12-23 | **窗口主题设置 + 页内查找条（Ctrl+F）**：`settings` 新增 `theme`（`system`/`light`/`dark`，缺省 `system`，保存落盘成功后 `nativeTheme.themeSource = mode`，启动建窗前先写入）；`findbar.js`（双壳共用）经 `staged-inject.cjs` 清单分发，单窗口走 bootstrap `findbarJs` + `preload.ts`，页签内容页走 `w2a:tab-findbar` + `tab-preload.ts`。unit **253/253**、单窗探针 **184/184**、页签 **95/95**。全文见 [../docs/changes/2026-12-23.md](../docs/changes/2026-12-23.md) |
 | 2026-12-19 | **架构与组织结构复查 + 小问题收口**：依赖图 50 文件 0 环；收拢主窗 / 拖出窗骨架与接线、单窗 / 页签内容行为挂载、页签删除收尾、IPC 信任例外统一入口；补齐 stage 默认模板字段并有测试对照。待决策 4 项见 [../docs/changes/2026-12-19.md](../docs/changes/2026-12-19.md) 与 [../docs/electron-app-architecture-review-2026-12-19.md](../docs/electron-app-architecture-review-2026-12-19.md)。unit 250/250、单窗探针 181/181、页签 94/94 |
 | 2026-12-05 | **CI 出包 NSIS 步骤红灯（pwsh 拆参数）**：windows runner 默认 shell 是 pwsh，`-c.extraMetadata.distribution=nsis` 被拆成 `-c` + `.extraMetadata.distribution=nsis`，electron-builder 把后者当 config 文件读 ⇒ `ENOENT`。修法：`electron-ci.yml` 出包步骤加 `shell: bash`（与 `electron-build-custom.yml` 一致）；`check-workflows.py` 新增静态守卫（`--selftest` 13 → 22 条）。全文见根 `docs/changes/2026-12-05.md` |
 | 2026-11-19 | **D3 执行：float-layout 导出面 `@internal` 注释级瘦身**：仅测试直接消费的 `decideEdge` / `clampFreeInside` / `rectAt` 标 `@internal`（生产经 `planDrop` / `planPeekCollapse` 组合消费），`float-contract` 新增静态守卫 1 条（本函数 JSDoc 块内判定；500 字符回看假绿已修）。unit **234/234**、typecheck / build ✅；纯注释零行为变化。全文见根 `docs/changes/2026-11-19.md` |
@@ -187,7 +189,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 |---|---|
 | [docs/build-package.md](docs/build-package.md) | pnpm 与镜像、打包坑表、手动打包 workflow、产物核对、绿色版形态、SmartScreen |
 | [docs/runtime-data.md](docs/runtime-data.md) | `data_dir` 语义、日志开关与落点、`config.json` 随 asar 与严格校验、`app_name` / `title` |
-| [docs/settings-runtime.md](docs/settings-runtime.md) | 运行期 `settings.json`、行为契约表（托盘 / 关闭 / 几何）、设置窗与命令白名单 |
+| [docs/settings-runtime.md](docs/settings-runtime.md) | 运行期 `settings.json`（含窗口主题 `theme`）、行为契约表（托盘 / 关闭 / 几何 / 主题）、设置窗与命令白名单 |
 | [docs/probe-sidecar.md](docs/probe-sidecar.md) | `launch.cjs` 必要性、sidecar 进程间契约、探针覆盖明细、安全基线、占位符契约 |
 | [docs/float-ball.md](docs/float-ball.md) | 桌面悬浮球：IPC / 布局常量 / `placeFloat`、v1.68–v1.80 演进、守卫与真机验证 |
 | [docs/titlebar-scrollbar.md](docs/titlebar-scrollbar.md) | 自绘标题栏与页面滚动条：换滚动根契约、对照实验、判据表与 diag 工具 |

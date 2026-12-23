@@ -10,8 +10,9 @@
 ## 硬约束速览（不知道就会踩坑）
 
 1. **单一真源**：分三类（详见 `../AGENTS.md` §4.4 第 1 条）——
-   **真共用**（Electron 打包时从本工程复制）：`src/{titlebar.js,loading.js,shell.html,splash.html}`、`dist/settings.html`、
+   **真共用**（Electron 打包时从本工程复制）：`src/{titlebar.js,loading.js,findbar.js,shell.html,splash.html}`、`dist/settings.html`、
    `icons/*`；**行为对齐但实现不同**：Ctrl+W 关页签 / Ctrl+Tab 切页签（`tab_keys.js` + `shell.html` vs Electron `before-input-event`）、
+   窗口主题（`theme` 设置：Tauri `settings.rs::apply_theme_*` + 悬浮球原生盘面覆写 vs Electron `nativeTheme.themeSource`）、
    页签标题回传（`tab_title.js`）、F5 刷新与 Ctrl+滚轮缩放（Tauri 走 WebView2 原生加速键 /
    `zoom_hotkeys_enabled(true)`，Electron 走 `page-behavior.ts` 的 `before-input-event` / `zoom-changed`）、
    拖出页签成独立窗口（Tauri `win-N` 无边框 `WebviewWindow` + `capabilities/detached-window.json` vs
@@ -19,7 +20,7 @@
    **单壳专属**：`tab_title.js` / `tab_keys.js` / `tab_doc_ready.js` / `dnd_polyfill.js`（WebView2/Tauri 注入，Electron 不消费）、
    `mobilebar/*.js`（仅 Tauri 移动端；6 个分片由 `lib.rs` 按序拼成同一个 IIFE）、`floaticon.html`（仅 Electron）。
    `src/{proxy.rs,resolve.rs}` 经 sidecar `#[path]` 同源复用 —— 改一必双壳验证。
-2. **测试门禁**：改动后 `cargo test --all` 必须全绿（当前 371 通过 / 6 ignored）；`src/contract_tests/`（按领域 20 个子模块）
+2. **测试门禁**：改动后 `cargo test --all` 必须全绿（当前 378 通过 / 6 ignored）；`src/contract_tests/`（按领域 21 个子模块）
    是静态契约守卫 —— 改 `capabilities/*.json` 或注入脚本的事件名会被它拦下。
    ⚠️ **平台专属代码在桌面 CI 上有盲区**：`#[cfg(not(windows))]` 的调用点与定义在 Windows 上**一起消失**，
    于是「跨模块引用私有 fn」能一路绿到 Android 打包才 `error[E0603]`（2026-11-19 真实事故）。
@@ -77,7 +78,8 @@
 > **不得在 Tauri 侧再注入 Electron 那段** —— WebView2 已原生弹一次，会双弹窗。
 
 - 鉴权链路原理与凭据主机白名单：[docs/proxy-auth.md](docs/proxy-auth.md)
-- 设置窗口版式、6 个配置项与 `settings.json` 落点/原子写：[docs/settings-ui.md](docs/settings-ui.md)
+- 设置窗口版式、7 个配置项（含窗口主题 `theme`）与 `settings.json` 落点/原子写：[docs/settings-ui.md](docs/settings-ui.md)
+- 页内查找条 Ctrl+F（双壳共用 `src/findbar.js`）：[../docs/findbar.md](../docs/findbar.md)
 - 悬浮球（形态 / 单击 toggle / 拖动吸附 / 圆形命中 / 逐轮演进 / `--float-probe`）：[docs/float-ball.md](docs/float-ball.md)
 - Android（构建准备 / 补丁脚本与补丁链契约 / 底栏 / 启动排障史 / 数据目录）：[docs/android.md](docs/android.md)（索引 + 4 分册，见 `docs/android/`）
 - 8 条 CI workflow / 打包字段 / 动态解析与安全模型 / Android 签名：[docs/workflows.md](docs/workflows.md)
@@ -104,7 +106,8 @@ Windows / Android 的完整环境要求、Android 构建命令、测试分组计
 | [docs/build-test.md](docs/build-test.md) | 环境要求、Windows / Android 构建命令、测试与计数、悬浮球探针、常见问题、目录结构 |
 | [docs/tauri-config.md](docs/tauri-config.md) | `src/config.rs` 编译期常量全文 + 诊断日志（`debug` 开关）契约 |
 | [docs/proxy-auth.md](docs/proxy-auth.md) | 本地反向代理工作原理、入口密钥门禁、直连模式凭据主机白名单 |
-| [docs/settings-ui.md](docs/settings-ui.md) | 设置窗口版式与拖动/事件权限、6 个配置项、`settings.json` 落点与写入契约 |
+| [docs/settings-ui.md](docs/settings-ui.md) | 设置窗口版式与拖动/事件权限、7 个配置项（含窗口主题）、`settings.json` 落点与写入契约 |
+| [../docs/findbar.md](../docs/findbar.md) | 页内查找条 Ctrl+F：双壳共用 `findbar.js` 的行为、注入点与契约守卫 |
 | [docs/float-ball.md](docs/float-ball.md) | 桌面悬浮球：功能行为、设置项、v1.67–v1.80 演进与真机取证、`--float-probe` |
 | [docs/workflows.md](docs/workflows.md) | 8 条 workflow 完整用法、打包字段说明、动态解析与安全模型、Android 签名 |
 | [docs/android.md](docs/android.md) | **索引**：Android 构建准备、共享补丁脚本与补丁链契约、移动端底栏、启动排障史（v1.60–v1.65）、数据目录与包名；正文在 `docs/android/` 4 分册 |

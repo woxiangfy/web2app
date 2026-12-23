@@ -73,6 +73,9 @@ static BALL_APP: Mutex<Option<tauri::AppHandle>> = Mutex::new(None);
 static BALL_HOVERED: AtomicBool = AtomicBool::new(false);
 /// 当前是否处于半隐藏（缩回）态 —— 盘面压暗用。由 [`mark_collapsed`] 随吸附态同步。
 static BALL_COLLAPSED: AtomicBool = AtomicBool::new(false);
+/// 应用级主题覆写：0 = 跟随系统（读注册表），1 = 强制浅色，2 = 强制深色。
+/// 由设置里的 `theme` 驱动（`settings::apply_theme_mode` → `floatwin::apply_theme_override`）。
+static THEME_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// 指针是否正按下（一次按压的原语状态，拖动阈值判定用）。
 static PTR_DOWN: AtomicBool = AtomicBool::new(false);
 /// 本次按压是否已越过拖动阈值（越过 = 拖动，否则松手算单击）。
@@ -681,8 +684,24 @@ fn premultiply_bgra(buf: &mut [u8]) {
 
 // ---- 主题 ----
 
-/// 读系统「应用使用浅色主题」开关；读不到（老系统 / 受限环境）按浅色处理。
+/// 写入应用级主题覆写并立即重绘（设置页保存主题后由 `settings::apply_theme_mode` 调用）。
+pub(super) fn set_theme_override(light: Option<bool>) {
+    let v = match light {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    THEME_OVERRIDE.store(v, Ordering::SeqCst);
+    repaint();
+}
+
+/// 当前是否使用浅色盘面：有应用级覆写时以它为准，否则读系统「应用使用浅色主题」开关。
 fn apps_use_light_theme() -> bool {
+    match THEME_OVERRIDE.load(Ordering::SeqCst) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(

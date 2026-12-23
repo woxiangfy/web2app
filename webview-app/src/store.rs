@@ -396,6 +396,7 @@ mod tests {
             tray_enabled: true,
             minimize_on_close: false,
             float_enabled: false,
+            theme: crate::model::ThemeMode::System,
             hotkey_notice: String::new(),
         }
     }
@@ -411,6 +412,7 @@ mod tests {
             tray_enabled: false,
             minimize_on_close: true,
             float_enabled: true,
+            theme: crate::model::ThemeMode::Dark,
             hotkey_notice: String::new(),
         }
     }
@@ -622,6 +624,7 @@ mod tests {
   "tray_enabled": true,
   "minimize_on_close": false,
   "float_enabled": false,
+  "theme": "system",
   "window": {
     "x": 455,
     "y": 179,

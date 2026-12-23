@@ -14,7 +14,13 @@
  * 与 Tauri 侧 `settings.rs::save_settings` / `tray.rs` 的职责切分对齐。
  */
 import { hotkeyLabel, sameHotkey, type Hotkey } from './hotkey'
-import { DEFAULT_SETTINGS, saveSettings, type Settings, type StoreLocation } from './settings'
+import {
+  DEFAULT_SETTINGS,
+  saveSettings,
+  type Settings,
+  type StoreLocation,
+  type ThemeMode,
+} from './settings'
 import type { TrayActions } from './tray'
 import type { RegisterResult } from './shortcuts'
 
@@ -57,6 +63,11 @@ export interface SettingsControllerDeps {
   hasTray: () => boolean
   /** 悬浮球当前是否存活（回滚判定用；生产实现 = `float-window.ts::isFloatAlive`）。 */
   isFloatAlive: () => boolean
+  /**
+   * 应用窗口主题（生产实现 = `nativeTheme.themeSource = mode`）。
+   * 主题只影响外观、不会失败；放在持久化成功之后调用，写盘失败时不会提前切换。
+   */
+  applyTheme: (mode: ThemeMode) => void
 }
 
 export interface SettingsController {
@@ -164,6 +175,10 @@ export function createSettingsController(deps: SettingsControllerDeps): Settings
         const written = saveSettings(deps.getStoreLoc(), next)
         console.log(`[web2app] 设置已保存：${written}`)
       }
+
+      // 3.5) 窗口主题：与 `prefers-color-scheme` 同源，持久化成功后才切换
+      //      （冷启动 applyInitialSettings 也会走这里，启动即按设置生效）。
+      deps.applyTheme(next.theme)
     } catch (e) {
       // ⚠️ 回滚本次已生效的进程级副作用。第 1 步是全局快捷键（进程级资源），
       //    第 2 步可能已经新建托盘 —— 后两步失败时如果不回滚，就会留下这种自相矛盾的状态：

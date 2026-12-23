@@ -7,7 +7,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { screen, app } from 'electron'
+import { screen, app, nativeTheme } from 'electron'
 
 import { AUTH_HEADER } from './probe-server'
 import { CREDENTIALS_FILE, normalizeOrigin } from './credentials-logic'
@@ -582,7 +582,7 @@ async function probeSec11SettingsContract(ctx: ProbeContext, p: Probe, HK: Hotke
     '序列化输出为规范 JSON（旧版 serde_json 必须能原样读回）',
     JSON.stringify(tolerant) ===
       '{"wake_hotkey":{"ctrl":false,"alt":true,"shift":false,"key":"Digit4"},' +
-        '"tray_enabled":true,"minimize_on_close":true,"float_enabled":false}',
+        '"tray_enabled":true,"minimize_on_close":true,"float_enabled":false,"theme":"system"}',
     JSON.stringify(tolerant)
   )
   const emptySt = parseSettings(null)
@@ -634,6 +634,7 @@ async function probeSec11SettingsContract(ctx: ProbeContext, p: Probe, HK: Hotke
       tray_enabled: true,
       minimize_on_close: true,
       float_enabled: false,
+      theme: 'system',
     }
     saveSettings(loc, want)
     const back = loadSettings(loc)
@@ -1036,6 +1037,34 @@ async function probeSec13SettingsWindow(ctx: ProbeContext, p: Probe, HK: HotkeyC
       JSON.stringify(applied)
     )
 
+    // ④b 窗口主题：设置页选「深色」并保存 → nativeTheme.themeSource 立即切换 + 落盘；
+    //     再切回「跟随系统」→ 恢复 system。先切深色再还原，不影响后续段。
+    await uiJs(`(() => { const s = document.getElementById('themeSelect'); s.value = 'dark'; return true })()`)
+    await uiJs(`document.getElementById('saveBtn').click(); true`)
+    const darkApplied = await waitUntil(async () => nativeTheme.themeSource === 'dark', 3000)
+    const darkCss = await waitUntil(
+      async () =>
+        (await swin.webContents.executeJavaScript(
+          "matchMedia('(prefers-color-scheme: dark)').matches",
+          true
+        )) === true,
+      3000
+    )
+    p.check(
+      '窗口主题：设置页选「深色」保存后立即生效（页面 prefers-color-scheme 变暗）并落盘',
+      darkApplied && darkCss && ctx.m3.getSettings().theme === 'dark' &&
+        loadSettings(ctx.m3.storeLoc).settings.theme === 'dark',
+      `themeSource=${nativeTheme.themeSource} darkCss=${darkCss} mem=${ctx.m3.getSettings().theme}`
+    )
+    await uiJs(`(() => { const s = document.getElementById('themeSelect'); s.value = 'system'; return true })()`)
+    await uiJs(`document.getElementById('saveBtn').click(); true`)
+    const themeRestored = await waitUntil(async () => nativeTheme.themeSource === 'system', 3000)
+    p.check(
+      '窗口主题：切回「跟随系统」后 themeSource 恢复 system',
+      themeRestored && ctx.m3.getSettings().theme === 'system',
+      `themeSource=${nativeTheme.themeSource} mem=${ctx.m3.getSettings().theme}`
+    )
+
     // ⑤ 捕获路径同一条规则：按下**裸键**不接收（继续等），按 Esc 才退出捕获
     await uiJs(`document.getElementById('captureBtn').click(); true`)
     await uiJs(
@@ -1168,6 +1197,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     tray_enabled: true,
     minimize_on_close: true,
     float_enabled: false,
+    theme: 'system',
   })
   win.close()
   await sleep(500)
@@ -1188,6 +1218,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     tray_enabled: false,
     minimize_on_close: false,
     float_enabled: true,
+    theme: 'system',
   })
   await sleep(300)
   win.close()
@@ -1227,6 +1258,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     tray_enabled: false,
     minimize_on_close: false,
     float_enabled: false,
+    theme: 'system',
   })
   p.check('关闭托盘开关后图标已销毁（复原）', !ctx.m3.hasTray(), 'hasTray() = true')
   // ⚠️ 悬浮球是**真实窗口**（always-on-top），必须确认已随开关关闭而销毁，别留在使用者桌面上。
@@ -1277,6 +1309,40 @@ async function probeSec15PageBehavior(p: Probe, wc: MainWebContents, base: strin
     }
   }, 3000)
   p.check('F5：按下后页面真的重新加载了（全局标记被清掉）', reloadedByF5, '3s 内未观察到重载')
+
+  // ---------- 页内查找条（Ctrl+F，单窗口模式） ----------
+  // 真跑一遍「合成 Ctrl+F keydown → 打开面板 → 搜索计数 → Highlight 高亮 → Esc 关闭」。
+  // 只断言注入标记不够：注入成功但按键没接住 / 计数不更新同样是坏的。
+  const findResult = JSON.parse(
+    (await wc.executeJavaScript(
+      `(() => {
+        const marker = document.createElement('span');
+        marker.id = '__w2a_find_probe__';
+        marker.textContent = 'w2aFindProbeToken';
+        document.body.appendChild(marker);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
+        const host = document.getElementById('__web2app_findbar__');
+        const countEl = host && host.shadowRoot && host.shadowRoot.querySelector('.w2f-count');
+        window.__web2appFind.search('w2aFindProbeToken');
+        const countText = countEl ? countEl.textContent : null;
+        const highlighted = !!(window.CSS && CSS.highlights && CSS.highlights.get('web2app-find-current'));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const closed = !document.getElementById('__web2app_findbar__');
+        marker.remove();
+        return JSON.stringify({
+          installed: window.__web2appFindInstalled === true,
+          host: !!host, count: countText, highlighted, closed,
+        });
+      })()`,
+      true
+    )) as string
+  ) as { installed: boolean; host: boolean; count: string | null; highlighted: boolean; closed: boolean }
+  p.check(
+    '页内查找条：Ctrl+F 打开面板、搜索计数 1/1、高亮生效、Esc 关闭',
+    findResult.installed && findResult.host && findResult.count === '1/1' &&
+      findResult.highlighted && findResult.closed,
+    JSON.stringify(findResult)
+  )
 
   // ---------- Ctrl+滚轮缩放（单窗口模式） ----------
   // 一次滚轮在 Electron 45 会派发两次同方向 zoom-changed，主进程去重后应只走一档。

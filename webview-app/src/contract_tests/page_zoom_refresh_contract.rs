@@ -92,9 +92,15 @@ fn electron_reload_and_zoom_shortcuts_defined_and_wired() {
         idx.contains("attachReloadShortcut(win.webContents"),
         "index.ts 必须在主窗 webContents 上挂 F5（单窗口刷新 / 多页签壳刷新激活页签）"
     );
+    // 单窗口的刷新 / 缩放 / 右键 / F12 已统一收口到 `attachContentBehaviors`（2026-12-19 复查），
+    // 由 page-behavior.ts 内部逐项挂载；这里钉「index 调了统一入口 + 该入口确实挂了缩放」。
     assert!(
-        idx.contains("attachZoomShortcut(win.webContents)"),
-        "index.ts 必须在单窗口主窗上挂 Ctrl+滚轮缩放"
+        idx.contains("attachContentBehaviors(win.webContents"),
+        "index.ts 必须在单窗口主窗上挂内容页通用行为（含 Ctrl+滚轮缩放）"
+    );
+    assert!(
+        pb.contains("attachZoomShortcut(wc)"),
+        "attachContentBehaviors 必须挂 Ctrl+滚轮缩放（否则统一入口里漏掉缩放）"
     );
     assert!(
         idx.contains("tabManager?.reloadActive()"),
@@ -102,13 +108,19 @@ fn electron_reload_and_zoom_shortcuts_defined_and_wired() {
     );
 
     let spawn = strip_line_comments(ELECTRON_TAB_SPAWN);
+    // 内容视图的 F5 / 缩放同样收口到 `attachContentBehaviors`（2026-12-19 复查）；
+    // 这里钉「tab-spawn 调了统一入口 + 该入口确实挂了 F5 与缩放」。
     assert!(
-        spawn.contains("attachReloadShortcut(view.webContents"),
-        "tab-spawn.ts 必须在每个内容视图上挂 F5（焦点在网页内时的通路）"
+        spawn.contains("attachContentBehaviors(view.webContents"),
+        "tab-spawn.ts 必须在每个内容视图上挂内容页通用行为（含 F5 与 Ctrl+滚轮缩放）"
     );
     assert!(
-        spawn.contains("attachZoomShortcut(view.webContents)"),
-        "tab-spawn.ts 必须在每个内容视图上挂 Ctrl+滚轮缩放"
+        pb.contains("attachReloadShortcut(wc, () => wc.reload())"),
+        "attachContentBehaviors 必须挂 F5 刷新（焦点在网页内时的通路）"
+    );
+    assert!(
+        pb.contains("attachZoomShortcut(wc)"),
+        "attachContentBehaviors 必须挂 Ctrl+滚轮缩放"
     );
 
     assert!(

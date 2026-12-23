@@ -68,7 +68,7 @@
 ### 4.4 其他约定（仓库硬约束，不知道就会踩坑）
 
 1. **单一真源 · 改一必双壳验证**（按「是否真被两壳消费」分三类，别混为一谈）：
-   - **真共用**（`electron-app/scripts/stage-assets.cjs` 打包时从 `webview-app/` 复制）：`titlebar.js`、`loading.js`、`shell.html`、`splash.html`、`dist/settings.html`、`icons/*` —— 改动**必须双壳同步验证**。
+   - **真共用**（`electron-app/scripts/stage-assets.cjs` 打包时从 `webview-app/` 复制）：`titlebar.js`、`loading.js`、`findbar.js`、`shell.html`、`splash.html`、`dist/settings.html`、`icons/*` —— 改动**必须双壳同步验证**。
    - **行为契约对齐、实现不同**：Ctrl+W 关当前页签（Tauri 注入 `tab_keys.js` → 核心事件 `web2app:close-tab`；Electron 主进程 `before-input-event`）、页签真实标题回传（`tab_title.js` vs Electron 原生）—— 改一侧必须对照另一侧行为，**文件本身不共用**。
    - **单壳专属**：`mobilebar/*.js`（Tauri 移动端；分片由 `lib.rs` 按序拼成同一 IIFE）、`tab_title.js` / `tab_keys.js` / `tab_doc_ready.js` / `dnd_polyfill.js`（WebView2 / Tauri 注入，Electron **不消费**）、`floaticon.html`（**Electron 专属** —— Tauri 球是 Win32 分层窗口 + 位图 alpha，不加载页面）。
    - 代理 / 解析链路（`proxy.rs` / `resolve.rs` → sidecar）走 `#[path]` **同源复用**，改一必双壳验证。
@@ -111,6 +111,7 @@
 | electron-app 架构与组织结构审查（2026-11-07） | `docs/electron-app-architecture-review-2026-11-07.md` | 模块边界 / 依赖 / 跨壳复用，含分级问题与优化批次 |
 | electron-app 架构与组织结构复查（2026-12-19） | `docs/electron-app-architecture-review-2026-12-19.md` | 依赖图 / 复用收口 / 已修小问题 / 4 项待决策 |
 | 本地脚本说明 | `docs/local-scripts.md` | `scripts/` 三个入口脚本的唯一说明 |
+| 页内查找条（Ctrl+F） | `docs/findbar.md` | 双壳共用 `findbar.js` 的行为、两壳注入点与契约守卫 |
 | 打包配置 JSON 契约 | `docs/packaging-config.md` | **索引 + 6 分册**（字段语义 / 校验 / 目标矩阵 / 打包入口） |
 | Android 端优化清单 | `docs/android-improvements.md` | **索引 + 3 分册**，唯一任务清单（含 §5 已定不做项） |
 | Android 打包「冻结契约」 | `docs/android-packaging-freeze.md` | 三层模型 / 产品输入面白名单 / L2 用自身代码替代的迁移路线 |

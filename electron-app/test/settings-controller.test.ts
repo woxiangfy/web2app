@@ -24,6 +24,7 @@ const S = (patch: Partial<Settings> = {}): Settings => ({
   tray_enabled: false,
   minimize_on_close: false,
   float_enabled: false,
+  theme: 'system',
   ...patch,
 })
 
@@ -91,6 +92,7 @@ function fakeDeps(
     destroyTray: () => rec.calls.push('destroyTray'),
     hasTray: () => opts.hasTray ?? false,
     isFloatAlive: () => opts.isFloatAlive ?? false,
+    applyTheme: (mode) => rec.calls.push(`theme:${mode}`),
   }
   return { deps, rec, setCalls }
 }
@@ -227,4 +229,17 @@ test('托盘创建失败：抛业务错误、不持久化、不写内存态', (t
     /托盘创建失败/
   )
   assert.equal(setCalls.length, 0)
+})
+
+
+test('主题切换：持久化成功后才应用，且失败不应用（不提前切外观）', (t) => {
+  const prev = S({ theme: 'system' })
+  const next = S({ theme: 'dark' })
+  const { deps, rec } = fakeDeps(prev, okStore(t))
+  createSettingsController(deps).applySettings(next, { persist: true })
+  assert.ok(rec.calls.includes('theme:dark'), '保存成功后必须把主题应用到 nativeTheme')
+
+  const bad = fakeDeps(prev, brokenStore(t))
+  assert.throws(() => createSettingsController(bad.deps).applySettings(next, { persist: true }))
+  assert.ok(!bad.rec.calls.some((c) => c.startsWith('theme:')), '写盘失败时不得切换主题')
 })

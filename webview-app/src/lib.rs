@@ -557,7 +557,11 @@ pub fn run() {
             .initialization_script(loading::overlay_script())
             // 注入打包配置 JSON 里的 `extra`：以 `window.web2appExtra = <JSON>;` 定义在页面全局。
             // 经 extra_json() 校验：EXTRA 不是合法 JSON 时回退 "{}"，避免注入非法 JSON 破坏页面脚本。
-            .initialization_script(format!("window.web2appExtra = {};", config::extra_json()));
+            .initialization_script(format!("window.web2appExtra = {};", config::extra_json()))
+            // 页内查找条（Ctrl+F）：双壳共用 `src/findbar.js`（Electron 经 preload 注入同一份）。
+            // 主世界 + document-start 注入，先于页面脚本挂 keydown（捕获阶段），
+            // 避免站点自己的 Ctrl+F 抢先吃掉。脚本自身带 `window.self === window.top` 守卫。
+            .initialization_script(include_str!("findbar.js"));
 
             // Windows 专属链：禁用拖放 handler + 注入拖拽 polyfill。
             #[cfg(windows)]
@@ -587,6 +591,8 @@ pub fn run() {
                 .on_page_load(|window, payload| {
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                         let _ = window.eval(include_str!("titlebar.js"));
+                        // 兜底重注入页内查找条：脚本自带防重标记，正常路径是纯 no-op。
+                        let _ = window.eval(include_str!("findbar.js"));
                     }
                 });
 
@@ -654,7 +660,11 @@ pub fn run() {
                 wb
             };
 
-            wb.build().expect("创建主窗口失败")
+            let built = wb.build().expect("创建主窗口失败");
+            // 窗口主题：按当前设置对齐（新建窗口必须立刻套用，不能等下一次保存）。
+            #[cfg(desktop)]
+            settings::apply_theme_to_window(&built, settings::current_theme_mode(app));
+            built
         };
 
         // 多页签模式（仅 Windows）：建宿主窗口 + 首 tab。
@@ -704,6 +714,12 @@ pub fn run() {
                 floatwin::show_float_window(app.handle());
             }
         }
+
+        // ---------- 窗口主题（启动收尾）：全部已建窗口 + 悬浮球盘面一次对齐 ----------
+        // 单窗口 / 宿主窗 / 首 tab 都已在前面的分支建好；这里统一按设置套用，
+        // 随后新建的窗口（设置窗 / 新 tab / 拖出窗）在各自建窗点单独套用。
+        #[cfg(desktop)]
+        settings::apply_theme_mode(app.handle(), initial_settings.theme);
 
         // ---------- 系统托盘与全局快捷键（仅桌面端；Android 无）----------
         #[cfg(desktop)]
