@@ -70,10 +70,16 @@
    跟随系统），新建窗口（设置窗 / 页签 / 拖出窗 / 宿主窗）建后即套用，原生 Win32 悬浮球盘面经
    `floatwin::apply_theme_override` 静态覆写同步重绘；Electron 侧写 `nativeTheme.themeSource`。标题栏、
    标签栏、加载层、设置页与页内查找条都跟随 `prefers-color-scheme` 自动切换。
+8. **保存网页登录账号密码**（2026-12-25）：复选框 `password_save_enabled`，**默认勾选**；旧 `settings.json`
+   缺该字段时按 `true` 解析（`#[serde(default = "default_true")]`），不影响已有安装。取消勾选并保存后，
+   `settings.rs::save_settings` 在字段变化时调用 `webview_hooks::apply_password_autosave(&app, false)`，
+   遍历所有已存在窗口设置 `ICoreWebView2Settings4::SetIsPasswordAutosaveEnabled(false)`；新建 webview 在
+   `register_webview_hooks` 里读取当前设置值。**关闭后只停止保存新密码与保存提示，已保存的密码仍会自动填充**
+   （WebView2 原生语义；与 Electron 侧 `w2a:pwd-*` 开关行为对齐）。如需清除已保存的密码，请用第 5 项「清除缓存与 Cookie」。
 
 > 设置保存在**数据目录**下（`<data_dir>\settings.json` —— `data_dir` 默认 `"data"` ⇒ `<exe 同级>\data\settings.json`，与 cookie / 缓存 / 日志同一个目录；`app_name` 默认 `Web2App`），为 JSON 文件，下次启动自动读取。
 > ⚠️ 2026-09-23 前它固定在 `%APPDATA%\<app_name>\`；那个旧位置现在只作**读取兜底**（升级兼容，不迁移不删除）。
-> ⚠️ 只有上面 1–4 项与第 7 项（窗口主题 `theme`）落在 `settings.json` 里；**第 5、6 项不落盘** —— 它们是一次性动作，不是配置项。
+> ⚠️ 只有上面 1–4 项与第 7 项（窗口主题 `theme`）、第 8 项（保存网页登录账号密码 `password_save_enabled`）落在 `settings.json` 里；**第 5、6 项不落盘** —— 它们是一次性动作，不是配置项。
 > ⚠️ **窗口几何也在这同一个 `settings.json` 的 `window` 段里**（2026-09-23 起；
 > 此前单独占一个 `window-state.json`，该文件已不再读写，可手工删除）；**悬浮球几何在 `float_window` 段**
 > （v1.67 起：`{x,y,width,height,edge}`，物理像素，`edge` 为 `none`/`left`/`right`/`top`/`bottom`，

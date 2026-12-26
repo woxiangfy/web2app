@@ -24,14 +24,17 @@
  * ⚠️ 注入时机（对齐 Tauri 版的 initialization_script）：preload 在「document 已创建、
  *   页面自身脚本尚未执行」时运行，正是 Tauri 侧 document-created 的等价时机。
  *
- * ⚠️ 只对【顶层框架】生效：webPreferences.preload 默认也作用于子框架（每个 iframe 都会
- *   执行一份）。两处都必须挡住：
+ * ⚠️ 顶层框架 / 子框架分叉（`window.self === window.top`）：
+ *   内容窗口（单窗口 / 拖出窗口 / 页签视图）开启了 `nodeIntegrationInSubFrames`，preload 会
+ *   在每个 iframe 里执行一份。两处都必须挡住：
  *     1. 注入：不判断 `window.self === window.top`，页面里每个 iframe 都会长标题栏；
- *     2. 桥梁：contextBridge / sendSync / 事件监听若在子框架注册，**跨源第三方 iframe**
- *        （广告 / 挂件等被壳页面嵌入的任何内容）就能在自己的主世界里调
+ *     2. 桥梁：contextBridge / sendSync('web2app:bootstrap') / 事件监听若在子框架注册，**跨源
+ *        第三方 iframe**（广告 / 挂件等被壳页面嵌入的任何内容）就能在自己的主世界里调
  *        minimize()/close()/openSettings()、读到 web2appExtra，还会白白拉一份 ~80KB
- *        的 bootstrap 同步载荷。因此下面整个运行时主体都在顶层框架分支内，子框架
- *        拿到的是一个什么都没有的隔离世界 —— 白名单动作一个都不外露。
+ *        的 bootstrap 同步载荷。
+ *   因此整个特权运行时主体都在顶层框架分支内；子框架分支只取一份公开的 `findbar.js`
+ *   源码并在子框架主世界执行（工作节点，不建 UI、不挂桥，只响应父框架的查找 postMessage）。
+ *   子框架里 `window.web2app` / `window.web2appExtra` 依旧是 undefined（探针第 16 节钉住）。
  *
  * ⚠️ 跳过内部页面（splash://）：启动页已经把这两个脚本内联在 HTML 里（同样是主世界），
  * 再注入一次会得到【两条标题栏】（同世界的 `__web2appTitle` 防重标记这时反而挡得住，
@@ -72,22 +75,28 @@ export type OverlayCommand =
   | { kind: 'slow'; title: string }
   | { kind: 'hide' }
 
-// 子框架（含跨源 iframe）：到此为止，不注册任何桥梁 / 监听，也不向主进程要 bootstrap。
-// 实测 Electron 44 默认配置下 preload 不会注入子框架（需 webPreferences
-// .nodeIntegrationInSubFrames=true），今天这条分支属于纵深防御 + 前向兼容：
-// 一旦未来（或某人改配置）子框架开始执行 preload，桥梁也不会意外漏进第三方 iframe。
-// 单窗口探针第 16 节用同源 iframe 钉着「子框架无桥」这一运行期事实。
+// 子框架（含跨源 iframe）：不注册任何窗口桥梁 / 监听，也不向主进程要 bootstrap；
+// 只注入页内查找条 worker（`installSubframeFindbar`，见上方 else 分支）。
+// 单窗口探针第 16 节用同源 iframe 钉着「子框架无桥 / 无 extra」这一运行期事实。
 //
 // 2026-11-07 架构审查 M-9：主体按「桥 / 注入 / overlay 指令」拆成三个函数 ——
 // ⚠️ 只能在**本文件内**分块，不能拆成独立模块：本 preload 跑在 `sandbox: true` 的渲染进程里，
 //    Electron 45 起 `require` 只放行 electron（events / timers / url shim 与 Buffer /
 //    setImmediate / clearImmediate 全局均已移除），相对 require 会在运行期失败。
+// 任何框架（顶层 / iframe / PDF 查看器）先补齐 crypto.randomUUID：非安全上下文下
+// Electron 自带 PDF 查看器会因它缺失整页空白（见文件末尾函数注释与 test/pdf-viewer-polyfill.test.ts）。
+installRandomUuidPolyfill()
 if (window.self === window.top) {
   const boot = ipcRenderer.sendSync('web2app:bootstrap') as Bootstrap
   installBridge(boot)
   installOverlayChannel()
   installInjectScripts(boot)
   installPasswordManager()
+} else {
+  // 子框架（iframe）：只注入页内查找条的工作节点（不建 UI、不注册任何窗口桥 / 监听）。
+  // 页内查找需要查 iframe 里的文字，见 webview-app/src/findbar.js 的框架协议；
+  // 因为 preload 只在这条 else 分支里取一份公开脚本源码，子框架依旧拿不到 bootstrap / extra。
+  installSubframeFindbar()
 }
 
 /** ① 桥：`window.web2app` 白名单方法 + `window.web2appExtra`。 */
@@ -437,7 +446,7 @@ function installPasswordManager(): void {
             // ⚠️ 竞态：SPA 常在 submit 的**同步阶段**就把登录表单隐藏 / 移除，那时暂存还没
             //    回到本进程（stagedHere 仍为 false），观察到的那次变动不会调度确认。这里补一次。
             if (findLogin() === null) void maybeCommit()
-          } else console.warn('[web2app] 账号密码未暂存（输入不合法）')
+          } else if (!r || (r as { reason?: unknown }).reason !== 'disabled') console.warn('[web2app] 账号密码未暂存（输入不合法）')
         })
         .catch((e: unknown) => {
           console.warn('[web2app] 暂存账号密码失败：', e)
@@ -577,3 +586,76 @@ function runInject(name: string, src: string): void {
   // 脚本是我们自己的资产（不是页面输入），且都是自执行 IIFE。
   evalInPage(`注入 ${name}`, src)
 }
+
+/**
+ * 子框架分支：取页内查找条脚本并在**当前子框架**的主世界执行（`findbar.js` 会按
+ * `window.self !== window.top` 进入工作节点模式，只响应父框架的 postMessage）。
+ * 这里不碰 contextBridge / bootstrap / 密码管理，跨源第三方 iframe 得不到任何壳能力。
+ */
+function installSubframeFindbar(): void {
+  try {
+    const findbarJs = ipcRenderer.sendSync('w2a:findbar-src') as unknown
+    if (typeof findbarJs === 'string' && findbarJs) {
+      const ret = webFrame.executeJavaScript(findbarJs, true) as unknown
+      if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+        ;(ret as Promise<unknown>).catch((e: unknown) => {
+          console.warn('[web2app] 子框架页内查找条注入失败：', e)
+        })
+      }
+    }
+  } catch {
+    /* 主进程未注册 / 框架即将销毁：忽略（只是 iframe 内不参与 Ctrl+F） */
+  }
+}
+
+// ---- randomuuid-polyfill:begin（本段在 preload.ts / tab-preload.ts 中逐字一致，由 test/pdf-viewer-polyfill.test.ts 锁）----
+/**
+ * `crypto.randomUUID` 补齐（非安全上下文下的 Electron PDF 查看器会整页空白）。
+ *
+ * 2026-12-25 实测 + 故障机真机日志：ERP 在 `http://内网主机:端口` 上点打印时，用
+ * `window.open` 打开一个 `application/pdf` 地址（`.../MVC/File/DynamaticExport?...pdf`）。
+ * Electron 自带 PDF 查看器（内置扩展 mhjfbmdgcfjbbpaeojofohoefgiehjai）的脚本跑在
+ * **非安全上下文**（非 localhost 的明文 http）里，`crypto.randomUUID` 按 Web 规范不暴露，
+ * 查看器首屏直接抛 `TypeError: crypto.randomUUID is not a function`，页签只剩底色 ——
+ * 用户看到的就是「点打印后空白页签」。普通 Chrome 里同一地址正常（扩展页是安全上下文），
+ * 所以现象是「浏览器能打印、壳里空白；其他同壳机器若走 https 或 localhost 也正常」。
+ *
+ * 修复：只在**缺失时**按 RFC 4122 v4 位规则补齐（随机源仍走 crypto.getRandomValues，
+ * 所有上下文都可用）；已有实现不覆盖，不碰任何其他页面 API。主世界执行，preload 阶段
+ * 即生效；顶层框架与子框架都装（PDF 查看器脚本在两个帧里都会跑）。
+ *
+ * ⚠️ 本段在两个 preload 中逐字一致：沙箱 preload 不能相对 require，只能复制 + 测试锁。
+ */
+function installRandomUuidPolyfill(): void {
+  try {
+    const ret = webFrame.executeJavaScript(
+      `(() => {
+        try {
+          if (typeof crypto === 'undefined' || typeof crypto.randomUUID === 'function') return;
+          if (typeof crypto.getRandomValues !== 'function') return;
+          const randomUUID = () => {
+            const b = crypto.getRandomValues(new Uint8Array(16));
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+            return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+          };
+          try {
+            Object.defineProperty(crypto, 'randomUUID', { configurable: true, writable: true, value: randomUUID });
+          } catch (e) {
+            crypto.randomUUID = randomUUID;
+          }
+        } catch (e) {}
+      })()`,
+      true
+    ) as unknown
+    if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+      ;(ret as Promise<unknown>).catch(() => {
+        /* 注入失败不影响页面：仅 PDF 查看器在非安全上下文下仍会空白 */
+      })
+    }
+  } catch {
+    /* 忽略 */
+  }
+}
+// ---- randomuuid-polyfill:end ----

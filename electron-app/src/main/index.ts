@@ -10,9 +10,11 @@
 import {
   app,
   BrowserWindow,
+  Menu,
   nativeTheme,
   protocol,
   screen,
+  session,
   type WebPreferences,
 } from 'electron'
 import { readFileSync } from 'node:fs'
@@ -82,6 +84,7 @@ import {
 import { MAX_TABS, TAB_BAR_HEIGHT, TabManager } from './tabs'
 import { hideShellStartupError, showShellStartupError } from './shell-overlay'
 import { printStartupSummary, rawConsole, silenceConsole, startFileLogging } from './startup-log'
+import { attachNavDiagnostics, attachResponseDiagnostics } from './nav-diagnostics'
 import { createSplashPage, SPLASH_BG } from './splash-page'
 import { registerAppIpc } from './app-ipc'
 import { planToggle } from './window-toggle'
@@ -90,6 +93,7 @@ import {
   attachContentBehaviors,
   attachCycleTabShortcut,
   attachDownload,
+  attachFindbarFrameInjection,
   attachReloadShortcut,
   cleanPendingDownloads,
   devtoolsEnabled,
@@ -397,7 +401,7 @@ interface WindowBaseOptions {
   webPreferences: WebPreferences & { preload: string }
 }
 
-function windowBaseOptions(show: boolean, preload: string): WindowBaseOptions {
+function windowBaseOptions(show: boolean, preload: string, subFrames = false): WindowBaseOptions {
   return {
     minWidth: 400,
     minHeight: 300,
@@ -413,6 +417,10 @@ function windowBaseOptions(show: boolean, preload: string): WindowBaseOptions {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: false,
+      // 仅内容页（单窗口 / 拖出窗口）开启：让 preload 也进子框架，子框架分支只注入
+      // 页内查找条 worker（查 iframe 内文字用，见 webview-app/src/findbar.js），
+      // 不注册任何窗口桥 / bootstrap。壳页面（shell-preload）不开，避免内部页面多跑。
+      ...(subFrames ? { nodeIntegrationInSubFrames: true } : {}),
     },
   }
 }
@@ -432,6 +440,8 @@ function wireCommonWindow(
   // （Electron 默认跟随页面标题，差异已在 docs/electron-plan.md §4 记录为「有意保持一致」）
   win.on('page-title-updated', (e) => e.preventDefault())
   registerWindowOpenHandler(win)
+  // 诊断（仅 DEBUG）：外部协议请求 / 页面控制台摘要（见 nav-diagnostics.ts）
+  if (DEBUG) attachNavDiagnostics(win.webContents, failLogPrefix ? '独立窗口' : '主窗口')
   // 导航失败 → 把错误态推给加载层（含重试入口），不再让用户对着白屏
   win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     // -3 = ERR_ABORTED：正常重定向 / 被后续导航顶掉，不是错误
@@ -455,7 +465,7 @@ function createDetachedWindow(info: {
   try {
     const pos = detachedPosition(info.x, info.y)
     const win = new BrowserWindow({
-      ...windowBaseOptions(false, preloadPath('preload.js')),
+      ...windowBaseOptions(false, preloadPath('preload.js'), true),
       width: DETACHED_W,
       height: DETACHED_H,
       ...(pos ? { x: pos.x, y: pos.y } : {}),
@@ -468,6 +478,8 @@ function createDetachedWindow(info: {
       (cmd) => win.webContents.send('web2app:overlay', cmd),
       '独立窗口加载失败：'
     )
+    // 子框架查找条补注入（与单窗口 / 页签内容视图同一处理）。
+    attachFindbarFrameInjection(win.webContents, () => readInject('findbar.js') ?? '')
     // 拖出建窗必须「松手即出现」：不等 ready-to-show —— 远程页首帧可能几百毫秒到数秒，
     // 等待期间用户松手后毫无反馈（体感卡顿）。先以 SPLASH_BG 背景显示并聚焦（不露白屏），
     // 页面文档就绪后由 preload 注入的加载层接管。
@@ -583,7 +595,9 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
     show,
     // 多页签模式：壳页面用 shell-preload（只暴露 tabs 命令垫片，不注入 titlebar/loading）；
     // 单窗口模式：用 preload（注入 titlebar.js / loading.js）。
-    TABS_MODE ? preloadPath('shell-preload.js') : preloadPath('preload.js')
+    TABS_MODE ? preloadPath('shell-preload.js') : preloadPath('preload.js'),
+    // 单窗口内容页需要把 preload 下放到子框架（iframe 内查找）；壳页面不需要。
+    !TABS_MODE
   )
   const win = new BrowserWindow({
     ...base,
@@ -713,6 +727,7 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
         devtools: devtoolsEnabled(app.isPackaged, cfg.debug),
         debug: DEBUG,
         openSettings: () => openSettings(),
+        readFindbar: () => readInject('findbar.js') ?? '',
       }),
       // 拖出页签 → 独立窗口（单窗口形态）。返回 null 表示创建失败，TabManager 保留原页签。
       onDetach: (info) => createDetachedWindow(info) !== null,
@@ -768,6 +783,8 @@ function createWindow(show: boolean, plan: RestorePlan): BrowserWindow {
       devtools: devtoolsEnabled(app.isPackaged, cfg.debug),
       openSettings,
     })
+    // 子框架查找条补注入（about:blank 帧 preload 不注入 / document.open 清监听）。
+    attachFindbarFrameInjection(win.webContents, () => readInject('findbar.js') ?? '')
   }
 
   return win
@@ -955,6 +972,17 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    // 无边框自绘壳没有系统菜单栏，但 Electron 默认应用菜单仍带 Window>Close
+    // （CommandOrControl+W）以及 File/Edit/View 的 accelerator。Ctrl+W 一旦有漏拦
+    // （长按 repeat、白名单外组合、未挂 before-input-event 的 webContents），默认菜单的
+    // Close 会直接关掉宿主窗口 —— 多页签下表现为「关页签却把整个程序关了」。
+    // 所有已文档化快捷键（Ctrl+W / Ctrl+Tab / F5 / F12 / Ctrl+F / Ctrl+滚轮）均自实现，
+    // 这里整体移除默认菜单；单窗口模式 Ctrl+W 也因此不再关窗（与 Tauri 侧对齐）。
+    // 必须先于任何 BrowserWindow 创建执行，否则已建窗口仍会拿到默认菜单。
+    Menu.setApplicationMenu(null)
+    // 诊断（仅 DEBUG）：PDF / 动态导出文档的响应头（见 nav-diagnostics.ts；
+    // webRequest 每会话每个事件只能挂一个监听器，故在这里统一挂一次）
+    if (DEBUG) attachResponseDiagnostics(session.defaultSession)
     // splash:// / settings:// / shell:// 三个处理器（scheme 特权声明在文件顶部，
     // 必须早于 ready；这里只注册 handle）。重试 / 渲染 / 资源读取经 deps 接回本文件状态。
     registerProtocols({
@@ -1004,6 +1032,7 @@ if (!gotLock) {
       isContentSender,
       isDetachedHost,
       credentials,
+      getSettings: () => runtimeSettings,
     })
     registerSettingsIpc({
       getSettings: () => runtimeSettings,
@@ -1093,6 +1122,7 @@ if (!gotLock) {
       configPath: loaded.path,
       appName: cfg.app_name,
       title: cfg.title,
+      runtime: `Electron ${process.versions.electron} / Chrome ${process.versions.chrome} / Node ${process.versions.node}（${process.platform}-${process.arch}）`,
       injectDir: injectDir(),
       debugOn: DEBUG,
       fileLog,
@@ -1146,6 +1176,8 @@ if (!gotLock) {
           tabs: tabManager!,
           getSettingsWindow: () => getSettingsWindow(),
           closeSettingsWindow: () => closeSettingsWindow(),
+          getSettings: () => runtimeSettings,
+          saveSettings: (next) => settingsCtl.applySettings(next, { persist: true }),
         })
         probeServer?.close()
         console.log(ok ? '[web2app] 多页签探针全部通过' : '[web2app] 多页签探针存在失败项')

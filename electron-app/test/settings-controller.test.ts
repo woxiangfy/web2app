@@ -25,6 +25,7 @@ const S = (patch: Partial<Settings> = {}): Settings => ({
   minimize_on_close: false,
   float_enabled: false,
   theme: 'system',
+  password_save_enabled: true,
   ...patch,
 })
 

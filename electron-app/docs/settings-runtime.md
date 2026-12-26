@@ -7,7 +7,7 @@
 
 | 文件 | 内容 | 写在哪 |
 |---|---|---|
-| `settings.json` | 唤醒快捷键、是否启用托盘、关闭是否最小化到托盘、**是否启用桌面悬浮球**（`float_enabled`）、**窗口主题**（`theme`: `system`/`light`/`dark`，缺省 `system`），**以及 `window` 段主窗几何与 `float_window` 段悬浮球几何**（坐标 / 尺寸均为**物理像素**；主窗另有是否最大化，悬浮球另有吸附边 `edge: none/left/right`） | **与数据目录同位置**：`<data_dir>\settings.json`（默认 `data\settings.json`，跟着 exe 走）；旧位置 `%APPDATA%\<app_name>\` 仅作**读取兜底**（升级兼容，不迁移不删除） |
+| `settings.json` | 唤醒快捷键、是否启用托盘、关闭是否最小化到托盘、**是否启用桌面悬浮球**（`float_enabled`）、**窗口主题**（`theme`: `system`/`light`/`dark`，缺省 `system`）、**是否保存网页登录账号密码**（`password_save_enabled`，默认 `true`），**以及 `window` 段主窗几何与 `float_window` 段悬浮球几何**（坐标 / 尺寸均为**物理像素**；主窗另有是否最大化，悬浮球另有吸附边 `edge: none/left/right`） | **与数据目录同位置**：`<data_dir>\settings.json`（默认 `data\settings.json`，跟着 exe 走）；旧位置 `%APPDATA%\<app_name>\` 仅作**读取兜底**（升级兼容，不迁移不删除） |
 
 ⚠️ 2026-09-23 起窗口几何不再单独占一个 `window-state.json`，而是并进 `settings.json` 的
 `window` 段（设置字段仍平铺在顶层）—— 用户侧「只需要一个 JSON」。旧的 `window-state.json`
@@ -37,6 +37,7 @@
 | 关闭按钮 | **任一「驻留理由」成立即隐藏、不退出**：①勾选「启用托盘」+「关闭时最小化到托盘」→ 隐藏到托盘；②勾选「启用桌面悬浮球」（仅 Windows，v1.75）→ 隐藏到球（点球即唤回）。两者都不满足 → 关闭即退出。⚠️ 理由②不可省：少了它，只启用悬浮球时关窗走 `else` 分支 ⇒ 主窗被**真销毁**、球窗却还活着 ⇒ ①球窗挡住 `window-all-closed`，进程留成既无界面也退不掉的僵尸；②点球时 `presentMainWindow` 的 `isDestroyed()` 早退 ⇒「点了悬浮图标不回窗口」（2026-10-11 真机实测，策略 `tray_enabled:false/minimize_on_close:false/float_enabled:true`） |
 | 窗口几何 | 上次最大化 → 直接最大化；位置已在屏幕外 / 尺寸过小 → 丢弃几何并最大化（**保证窗口一定可见**）；否则原位恢复 |
 | 窗口主题（2026-12-23） | 设置页下拉 `theme`（`system` 跟随系统 / `light` 浅色 / `dark` 深色，缺省 `system`），保存后 `settings-controller` 在落盘成功时才调 `deps.applyTheme` → `nativeTheme.themeSource = mode`（所有窗口、设置窗、悬浮球页的 `prefers-color-scheme` 同步切换）；启动时在建窗之前先写入 `runtimeSettings.theme`（避免首窗闪一下系统主题）；`parseSettings` 缺省 / 非法值回 `system`，`mergeIncomingSettings` 缺省 / 非法值沿用当前值 |
+| 网页登录密码保存开关（2026-12-25） | 设置页复选框 `passwordSaveEnabled` ↔ `settings.json` 顶层 `password_save_enabled`（默认 `true`）。**旧版 `settings.json` 缺该字段 / 非法值 → `parseSettings` 按 `true` 解析**，不影响已有安装；`mergeIncomingSettings` 缺省沿用当前值（兜底设置页 `FALLBACK_HTML` 只提交部分开关时不会覆盖它）。关闭后只停止**保存新密码**：主进程 `w2a:pwd-stage` / `w2a:pwd-commit` 返回 `{ ok: false, reason: 'disabled' }`（不暂存、不落盘），两 preload 对 `disabled` 不提示「输入不合法」；**`w2a:pwd-lookup` 不拦截** —— 已保存的密码仍自动填充（与 Tauri 侧 WebView2 `IsPasswordAutosaveEnabled=false` 原生语义一致）。开关由 IPC 运行期读取 `deps.getSettings()`（`index.ts` 接 `() => runtimeSettings`），保存即生效、无需重启；清除已保存密码走设置页「清除全部」或保存气泡「删除」 |
 | 桌面悬浮球（v1.67 引入，仅 Windows） | 设置开关 `float_enabled` 创建 / 销毁（含保存失败的成组回滚）；**56×56 透明 / 无边框（`thickFrame:false`）/ 置顶 / 不占任务栏的小球**，`loadFile` 内置本地球页 `floaticon.html`（双壳单一真源，由 `stage-assets.cjs` 拷入 `out/inject/`），**不加载任何网页、不导航、不 bootstrap、不碰 sidecar / session**；**单击球 = 经 `deps.toggleMainWindow()` 切换主窗显隐**（可见且非最小化 → 隐藏，否则显示聚焦）；拖动走**屏幕绝对坐标**协议（页面 rAF 上报、pointerdown 先报 `down` 存按下点、pointercancel 只复位），软钳制 + 吸附展开 / 离开延迟 300ms 缩回；**右键 = 关闭悬浮图标功能 + 唤回主窗口**（v1.76，与 Tauri `floatwin::disable_float_from_icon` 逐条对齐）。实现骨架：`float-preload.ts` 七条白名单 IPC（主进程逐条校验 sender）；几何纯逻辑在 `float-layout.ts`（常量对齐 Tauri `floatwin.rs`：窗 56 / PEEK 28 / SNAP 28 / MARGIN 12 / MIN_VISIBLE 16 / 300ms），落盘经 `screen.dipToScreenRect` 转物理像素写 `float_window` 段；`placeFloat` 是**唯一**定位入口且始终带完整 56×56（v1.71：出屏 / 负坐标后 `getBounds()` 的宽会逐次漂移，其余几何一律不读 `b.width`）；v1.72 起 `win.setShape(circleShapeRects(56))` 四角穿透（包 try/catch 失败只降级）+ 250ms 双击去抖；球页不挂原生提示（v1.73）。v1.68–v1.80 逐轮演进、两壳命中实现分家点与全部守卫见 [float-ball.md](float-ball.md) |
 
 ### 设置窗

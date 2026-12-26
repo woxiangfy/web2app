@@ -36,3 +36,25 @@ export function isInternalUrl(url: string): boolean {
   if (!url) return true
   return isSplashUrl(url) || /^(about|chrome|devtools|settings|shell|floaticon):/i.test(url)
 }
+
+/**
+ * 外部协议 scheme 判定（DEBUG 诊断用，2026-12-25）：返回「不是本壳自己消费的协议」
+ * —— 如 `webclientprintvi:` / `mailto:` / `ms-settings:`；本壳 / Chromium 自己的协议
+ * （http(s) / file / data / blob / javascript / about / chrome / devtools / 四个内部页）
+ * 返回 `null`，非法或空 URL 也返回 `null`。
+ *
+ * 为什么单独抽出来：ERP 打印插件 WebClientPrint 6 的 `getPrinters()` 用
+ * `<a href="webclientprintvi:…">` 合成点击拉起本机 `wcpp.exe`，这条导航不经过
+ * `window.open`、壳里没有任何钩子，DEBUG 日志默认对它一无所知（详见 nav-diagnostics.ts）。
+ */
+export function externalSchemeOf(url: string): string | null {
+  if (!url) return null
+  let scheme: string
+  try {
+    scheme = new URL(url).protocol
+  } catch {
+    return null
+  }
+  if (/^(https?|file|data|blob|javascript):$/i.test(scheme)) return null
+  return isInternalUrl(url) ? null : scheme
+}

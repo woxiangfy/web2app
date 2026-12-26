@@ -24,6 +24,10 @@ const FLOATWIN_RS: &str = include_str!("../floatwin.rs");
 const FLOATWIN_NATIVE_RS: &str = include_str!("../floatwin/native.rs");
 
 const ELECTRON_INDEX: &str = include_str!("../../../electron-app/src/main/index.ts");
+const ELECTRON_TABS: &str = include_str!("../../../electron-app/src/main/tabs.ts");
+const ELECTRON_PAGE_BEHAVIOR: &str =
+    include_str!("../../../electron-app/src/main/page-behavior.ts");
+const ELECTRON_TAB_SPAWN: &str = include_str!("../../../electron-app/src/main/tab-spawn.ts");
 const ELECTRON_SETTINGS_CTL: &str =
     include_str!("../../../electron-app/src/main/settings-controller.ts");
 const ELECTRON_APP_IPC: &str = include_str!("../../../electron-app/src/main/app-ipc.ts");
@@ -266,16 +270,16 @@ fn findbar_is_injected_on_every_content_path_in_both_shells() {
 
     let ipc = strip_line_comments(ELECTRON_APP_IPC);
     assert!(
-        ipc.contains("'w2a:tab-findbar'"),
-        "app-ipc.ts 必须注册页签内容页的查找条脚本通道"
+        ipc.contains("'w2a:findbar-src'"),
+        "app-ipc.ts 必须注册页内查找条脚本通道（顶层 + 子框架都走它）"
     );
     assert!(
         ipc.contains("findbarJs: deps.bootstrap.readInject('findbar.js') ?? ''"),
         "bootstrap 载荷必须带 findbarJs（单窗口模式注入用）"
     );
     assert!(
-        ipc.contains("registerTabFindbarIpc(deps)"),
-        "registerTabFindbarIpc 必须在 registerAppIpc 里真的被注册（只定义不调用 = 通道不存在）"
+        ipc.contains("registerFindbarIpc(deps)"),
+        "registerFindbarIpc 必须在 registerAppIpc 里真的被注册（只定义不调用 = 通道不存在）"
     );
 
     let preload = strip_line_comments(ELECTRON_PRELOAD);
@@ -283,11 +287,15 @@ fn findbar_is_injected_on_every_content_path_in_both_shells() {
         preload.contains("runInject('findbar.js', boot.findbarJs)"),
         "preload.ts 必须注入 findbar.js（单窗口内容页）"
     );
+    assert!(
+        preload.contains("ipcRenderer.sendSync('w2a:findbar-src')"),
+        "preload.ts 的子框架分支必须取 findbar.js 源码（iframe 内文字才能被 Ctrl+F 搜到）"
+    );
 
     let tab_preload = strip_line_comments(ELECTRON_TAB_PRELOAD);
     assert!(
-        tab_preload.contains("ipcRenderer.sendSync('w2a:tab-findbar')"),
-        "tab-preload.ts 必须同步取 findbar.js 源码"
+        tab_preload.contains("ipcRenderer.sendSync('w2a:findbar-src')"),
+        "tab-preload.ts 必须同步取 findbar.js 源码（顶层 + 子框架）"
     );
     assert!(
         tab_preload.contains("webFrame.executeJavaScript(findbarJs, true)"),
@@ -301,18 +309,134 @@ fn findbar_is_injected_on_every_content_path_in_both_shells() {
     );
 }
 
+/// ⑤b 子框架查找：Electron 只有让 preload 进子框架才会注入 findbar worker（Tauri 的
+/// initialization_script 本来就会注入所有 frame，无需额外开关）。
+#[test]
+fn findbar_reaches_subframes_in_electron_content_views() {
+    let idx = strip_line_comments(ELECTRON_INDEX);
+    assert!(
+        idx.contains("subFrames ? { nodeIntegrationInSubFrames: true } : {}"),
+        "index.ts 的 windowBaseOptions 必须为内容窗口打开 nodeIntegrationInSubFrames"
+    );
+    assert!(
+        idx.contains("windowBaseOptions(false, preloadPath('preload.js'), true)"),
+        "拖出的独立窗口（preload.js）同样要开启子框架 preload"
+    );
+    assert!(
+        idx.contains("!TABS_MODE"),
+        "多页签模式的壳页面（shell-preload）不应开启子框架 preload，仅内容窗口需要"
+    );
+
+    let tabs = strip_line_comments(ELECTRON_TABS);
+    assert!(
+        tabs.contains("nodeIntegrationInSubFrames: true"),
+        "tabs.ts 的 WebContentsView（页签内容页）必须开启 nodeIntegrationInSubFrames"
+    );
+
+    let preload = strip_line_comments(ELECTRON_PRELOAD);
+    assert!(
+        preload.contains("installSubframeFindbar()"),
+        "preload.ts 的子框架分支必须注入 findbar worker（只注入查找条，不暴露窗口桥 / bootstrap）"
+    );
+    let tab_preload = strip_line_comments(ELECTRON_TAB_PRELOAD);
+    assert!(
+        tab_preload.contains("} else {"),
+        "tab-preload.ts 必须区分顶层框架与子框架分支"
+    );
+
+    // 主进程补注入：Electron 的 preload 不进动态 about:blank 帧，且 document.open() 会清掉
+    // 已注入 worker 的监听 —— 三条内容页路径（单窗口 / 拖出窗口 / 页签内容视图）都要挂上。
+    let pb = strip_line_comments(ELECTRON_PAGE_BEHAVIOR);
+    assert!(
+        pb.contains("export function attachFindbarFrameInjection"),
+        "page-behavior.ts 必须提供主进程子框架补注入入口"
+    );
+    assert!(
+        pb.contains("wc.mainFrame.framesInSubtree"),
+        "补注入必须遍历全部子框架（Ctrl+F 时逐个补，覆盖 about:blank 帧）"
+    );
+    assert!(
+        pb.contains("did-frame-finish-load")
+            && pb.contains("webFrameMain.fromId(processId, routingId)"),
+        "子框架加载完成时也要补注入（document.write 在 load 之后完成时靠 Ctrl+F 那次补）"
+    );
+    assert!(
+        pb.contains("export function isFindKey")
+            && pb.contains("input.key === 'f' || input.key === 'F'"),
+        "补注入的触发键判据必须与 findbar.js 的 Ctrl/Cmd+F 对齐"
+    );
+    assert!(
+        count_code_lines(ELECTRON_INDEX, "attachFindbarFrameInjection(") >= 2,
+        "index.ts 的单窗口内容页与拖出窗口两条路径都必须挂主进程补注入"
+    );
+    let spawn = strip_line_comments(ELECTRON_TAB_SPAWN);
+    assert!(
+        spawn.contains("attachFindbarFrameInjection(view.webContents, readFindbar)"),
+        "tab-spawn.ts 的页签内容视图必须挂主进程补注入"
+    );
+    assert!(
+        idx.contains("readFindbar: () => readInject('findbar.js') ?? ''"),
+        "index.ts 必须把 findbar.js 读取器传给 makeTabSpawn"
+    );
+}
+
+/// ⑤c 框架协议锚点：顶层控制器 ↔ 子框架 worker 的 postMessage 契约（同源 / 跨源 iframe 通用）。
+#[test]
+fn findbar_frame_protocol_is_wired() {
+    let js = strip_line_comments(FINDBAR_JS);
+    for (needle, why) in [
+        (
+            "if (window.self !== window.top) {\n    if (isFindbarExcludedFrame()) return;\n    installFrameWorker();\n    return;\n  }",
+            "子框架必须进入工作节点分支（而不是早退）；PDF 查看器帧（postMessage 会触发 bad IPC）除外",
+        ),
+        (
+            "window.parent.postMessage(msg, '*')",
+            "子框架必须能把计数 / 定位 / 打开面板请求上抛给父框架",
+        ),
+        (
+            "ev.source === window.parent",
+            "子框架只接受直接父框架的指令（页面脚本不能冒充父框架驱动它）",
+        ),
+        (
+            "isChildWindow(ev.source)",
+            "只接受直接子框架的上抛消息（不认任意 window 的投递）",
+        ),
+        (
+            "broadcastChildren({ ns: NS, t: 'q', id: id, q: q })",
+            "顶层必须把查询广播给直接子框架",
+        ),
+        (
+            "applyHighlights(st.matches, idx)",
+            "子框架命中必须在自己的 document 上登记高亮",
+        ),
+        (
+            "scrollFrameIntoView(childFrameElement(src))",
+            "命中在子框架里时，父框架必须把对应 iframe 滚进视口",
+        ),
+        (
+            "postUp({ ns: NS, t: 'o' })",
+            "焦点在 iframe 内按 Ctrl+F 也必须上报顶层打开查找条",
+        ),
+    ] {
+        assert!(
+            js.contains(needle),
+            "findbar.js 缺少框架协议锚点 `{needle}`：{why}"
+        );
+    }
+}
+
 /// ⑥ 查找条脚本自身的关键行为锚点（共用单一真源）。
 #[test]
 fn findbar_script_guards_and_shortcuts() {
     let js = strip_line_comments(FINDBAR_JS);
     for (needle, why) in [
         (
-            "if (window.self !== window.top) return;",
-            "只作用于顶层框架（init script 会注入子框架）",
+            "window.__web2appFindInstalled = true;",
+            "顶层查找条重复注入必须是 no-op",
         ),
         (
-            "if (window.__web2appFindInstalled) return;",
-            "重复注入必须是 no-op",
+            "window.__web2appFindFrameInstalled = true;",
+            "子框架 worker 重复注入必须是 no-op（Tauri init script + Electron preload 都可能重复执行）",
         ),
         (
             "stopImmediatePropagation()",
@@ -331,5 +455,103 @@ fn findbar_script_guards_and_shortcuts() {
     assert!(
         count_code_lines(FINDBAR_JS, "stopImmediatePropagation()") >= 3,
         "Ctrl+F / Esc / Enter / F3 都必须阻止页面自己继续处理这个按键"
+    );
+    assert!(
+        !js.contains("if (window.self !== window.top) return;"),
+        "子框架不得再直接早退（否则 iframe 内文字永远搜不到）"
+    );
+}
+
+/// ⑤d 真实站点常见 iframe 形态：开放 shadow root（iframe 与正文）、about:blank 帧、
+/// 先搜索后加载的 iframe。三者都是「探针的 srcdoc 同源 iframe 通过、真实站点仍搜不到」的
+/// 缺口，各自有独立的脚本锚点。
+#[test]
+fn findbar_handles_shadow_dom_blank_frames_and_late_load() {
+    let js = strip_line_comments(FINDBAR_JS);
+    for (needle, why) in [
+        (
+            "function collectFrameElements(root, out)",
+            "iframe 收集必须递归进入开放 shadow root（querySelectorAll 不穿透 shadow 边界）",
+        ),
+        (
+            "sr = el.shadowRoot;",
+            "必须读取元素自己的开放 shadowRoot 才能发现其中的 iframe",
+        ),
+        (
+            "sr = node.shadowRoot;",
+            "文本收集同样要进入开放 shadow root（Lit 等组件把正文渲染进 shadow DOM）",
+        ),
+        (
+            "window.__web2appFindFrameInst = inst;",
+            "worker 的监听函数必须存在 window 上复用（document.open 清掉监听后靠同一函数重挂并去重）",
+        ),
+        (
+            "var changed = inst.docEl !== docEl;",
+            "document.open() 保留 Document 对象但替换 documentElement，据此识别文档被重写",
+        ),
+        (
+            "postUp({ ns: NS, t: 'h' });",
+            "worker 就绪必须向父框架发 hello（晚加载 iframe 才能补收到当前查询）",
+        ),
+        (
+            "if (open && lastQuery) postTo(src, { ns: NS, t: 'q', id: searchId, q: lastQuery });",
+            "顶层收到 hello 且正在搜索时必须补发当前查询",
+        ),
+        (
+            "else if (m.t === 'h' && st.q) postTo(ev.source, { ns: NS, t: 'q', id: st.id, q: st.q });",
+            "中间层 worker 收到子框架 hello 也要补发当前查询",
+        ),
+    ] {
+        assert!(
+            js.contains(needle),
+            "findbar.js 缺少 iframe 真实形态锚点 `{needle}`：{why}"
+        );
+    }
+}
+
+/// ⑤e PDF 查看器帧不装 worker（2026-12-25）：Electron 45 的 PDF 查看器（chrome-extension
+/// 扩展帧 + 它内嵌的 PDF 文档帧）里 `window.parent.postMessage` 会被主进程判为 bad IPC 并
+/// 终止整个渲染进程（`bad_message.cc: Terminating renderer for bad IPC message, reason 319`）
+/// ⇒ 点打印后预览页签整页灰白、无控制台报错、标题不更新。findbar.js 必须在子框架分支里
+/// 先判排除再装 worker。
+#[test]
+fn findbar_skips_pdf_viewer_frames() {
+    let js = strip_line_comments(FINDBAR_JS);
+    for (needle, why) in [
+        (
+            "function isFindbarExcludedFrame()",
+            "必须有 PDF 查看器帧排除判据函数",
+        ),
+        (
+            "location.ancestorOrigins",
+            "PDF 查看器内嵌的 PDF 帧自身仍是 http，只能靠跨源安全的祖先源识别",
+        ),
+        (
+            "chrome-extension:",
+            "必须识别 Electron 内置 PDF 查看器扩展协议",
+        ),
+        (
+            "if (isFindbarExcludedFrame()) return;",
+            "子框架分支必须先判排除再装 worker",
+        ),
+    ] {
+        assert!(
+            js.contains(needle),
+            "findbar.js 缺少 PDF 查看器排除锚点 `{needle}`：{why}"
+        );
+    }
+    let branch = js
+        .find("if (window.self !== window.top) {")
+        .expect("findbar.js 缺少子框架分支");
+    let rest = &js[branch..];
+    let guard_at = rest
+        .find("if (isFindbarExcludedFrame()) return;")
+        .expect("子框架分支缺少排除判据调用");
+    let worker_at = rest
+        .find("installFrameWorker();")
+        .expect("子框架分支缺少 installFrameWorker() 调用");
+    assert!(
+        guard_at < worker_at,
+        "排除判据必须排在 installFrameWorker() 之前（否则 PDF 帧仍会 postMessage 杀渲染进程）"
     );
 }

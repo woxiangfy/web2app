@@ -209,6 +209,8 @@ export interface StartupSummaryInfo {
   configPath: string | null
   appName: string
   title: string
+  /** 运行环境一行（Electron / Chrome / Node 版本 + 平台），由调用方拼好传入 */
+  runtime: string
   /** 注入脚本目录（单一真源定位结果） */
   injectDir: string
   /** 诊断开关是否开启 */
@@ -256,6 +258,7 @@ export function printStartupSummary(info: StartupSummaryInfo): void {
   )
   console.log(`  配置文件      : ${info.configPath ?? '(未找到，使用默认值)'}`)
   console.log(`  应用名 / 标题 : ${info.appName} / ${info.title}`)
+  console.log(`  运行环境      : ${info.runtime}`)
   console.log(`  注入脚本目录  : ${info.injectDir}`)
   // 诊断开关本身必须写进日志：否则「日志文件里怎么只有一行 header / 怎么压根没有日志文件」
   // 这类追问会反复出现 —— 用户看不出是「开关没开」还是「写盘失败」。

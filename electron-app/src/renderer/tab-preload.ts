@@ -19,8 +19,13 @@
  */
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 
-// ⚠️ 子框架：preload 默认不作用于子框架（需 nodeIntegrationInSubFrames=true），这里只做纵深防御，
-//    与 `preload.ts` 顶部注释第 2 条同一道闸 —— 一旦将来打开该开关，跨源 iframe 也拿不到配置。
+// 任何框架（顶层 / iframe / PDF 查看器）先补齐 crypto.randomUUID：非安全上下文下
+// Electron 自带 PDF 查看器会因它缺失整页空白（见下方函数注释与 test/pdf-viewer-polyfill.test.ts）。
+installRandomUuidPolyfill()
+
+// ⚠️ 子框架分支：内容视图（tabs.ts）开了 `nodeIntegrationInSubFrames`，本 preload 也会在
+//    每个 iframe 里执行。不判断 `window.self === window.top`，跨源 iframe 就能拿到
+//    `window.web2appExtra`；子框架里只允许注入页内查找条 worker（不建 UI / 挂窗口桥）。
 if (window.self === window.top) {
   let extra: unknown = null
   try {
@@ -37,7 +42,7 @@ if (window.self === window.top) {
   // 页内查找条（Ctrl+F）：内容页没有 preload.ts 的 bootstrap 注入，单独同步拉一次脚本源码
   // （只包含前端逻辑、无任何窗口能力），在主世界执行。失败不阻断页面加载。
   try {
-    const findbarJs = ipcRenderer.sendSync('w2a:tab-findbar') as unknown
+    const findbarJs = ipcRenderer.sendSync('w2a:findbar-src') as unknown
     if (typeof findbarJs === 'string' && findbarJs) {
       const ret = webFrame.executeJavaScript(findbarJs, true) as unknown
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
@@ -50,6 +55,22 @@ if (window.self === window.top) {
     /* 主进程未注册 / 页签即将销毁：忽略（只是没有 Ctrl+F 查找条） */
   }
   installPasswordManager()
+} else {
+  // 子框架（iframe）：只注入页内查找条的工作节点（不建 UI、不注册窗口桥）。
+  // chrome 侧由 tabs.ts 给 WebContentsView 开 `nodeIntegrationInSubFrames` 才会走到这里。
+  try {
+    const findbarJs = ipcRenderer.sendSync('w2a:findbar-src') as unknown
+    if (typeof findbarJs === 'string' && findbarJs) {
+      const ret = webFrame.executeJavaScript(findbarJs, true) as unknown
+      if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+        ;(ret as Promise<unknown>).catch((e: unknown) => {
+          console.warn('[web2app] 子框架页内查找条注入失败：', e)
+        })
+      }
+    }
+  } catch {
+    /* 主进程未注册 / 页签即将销毁：忽略（只是 iframe 内不参与 Ctrl+F） */
+  }
 }
 
 // ---- password-manager:begin（本段在 preload.ts / tab-preload.ts 中逐字一致，由 test/password-contract.test.ts 锁）----
@@ -317,7 +338,7 @@ function installPasswordManager(): void {
             // ⚠️ 竞态：SPA 常在 submit 的**同步阶段**就把登录表单隐藏 / 移除，那时暂存还没
             //    回到本进程（stagedHere 仍为 false），观察到的那次变动不会调度确认。这里补一次。
             if (findLogin() === null) void maybeCommit()
-          } else console.warn('[web2app] 账号密码未暂存（输入不合法）')
+          } else if (!r || (r as { reason?: unknown }).reason !== 'disabled') console.warn('[web2app] 账号密码未暂存（输入不合法）')
         })
         .catch((e: unknown) => {
           console.warn('[web2app] 暂存账号密码失败：', e)
@@ -429,3 +450,55 @@ function installPasswordManager(): void {
   })
 }
 // ---- password-manager:end ----
+
+// ---- randomuuid-polyfill:begin（本段在 preload.ts / tab-preload.ts 中逐字一致，由 test/pdf-viewer-polyfill.test.ts 锁）----
+/**
+ * `crypto.randomUUID` 补齐（非安全上下文下的 Electron PDF 查看器会整页空白）。
+ *
+ * 2026-12-25 实测 + 故障机真机日志：ERP 在 `http://内网主机:端口` 上点打印时，用
+ * `window.open` 打开一个 `application/pdf` 地址（`.../MVC/File/DynamaticExport?...pdf`）。
+ * Electron 自带 PDF 查看器（内置扩展 mhjfbmdgcfjbbpaeojofohoefgiehjai）的脚本跑在
+ * **非安全上下文**（非 localhost 的明文 http）里，`crypto.randomUUID` 按 Web 规范不暴露，
+ * 查看器首屏直接抛 `TypeError: crypto.randomUUID is not a function`，页签只剩底色 ——
+ * 用户看到的就是「点打印后空白页签」。普通 Chrome 里同一地址正常（扩展页是安全上下文），
+ * 所以现象是「浏览器能打印、壳里空白；其他同壳机器若走 https 或 localhost 也正常」。
+ *
+ * 修复：只在**缺失时**按 RFC 4122 v4 位规则补齐（随机源仍走 crypto.getRandomValues，
+ * 所有上下文都可用）；已有实现不覆盖，不碰任何其他页面 API。主世界执行，preload 阶段
+ * 即生效；顶层框架与子框架都装（PDF 查看器脚本在两个帧里都会跑）。
+ *
+ * ⚠️ 本段在两个 preload 中逐字一致：沙箱 preload 不能相对 require，只能复制 + 测试锁。
+ */
+function installRandomUuidPolyfill(): void {
+  try {
+    const ret = webFrame.executeJavaScript(
+      `(() => {
+        try {
+          if (typeof crypto === 'undefined' || typeof crypto.randomUUID === 'function') return;
+          if (typeof crypto.getRandomValues !== 'function') return;
+          const randomUUID = () => {
+            const b = crypto.getRandomValues(new Uint8Array(16));
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+            return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+          };
+          try {
+            Object.defineProperty(crypto, 'randomUUID', { configurable: true, writable: true, value: randomUUID });
+          } catch (e) {
+            crypto.randomUUID = randomUUID;
+          }
+        } catch (e) {}
+      })()`,
+      true
+    ) as unknown
+    if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+      ;(ret as Promise<unknown>).catch(() => {
+        /* 注入失败不影响页面：仅 PDF 查看器在非安全上下文下仍会空白 */
+      })
+    }
+  } catch {
+    /* 忽略 */
+  }
+}
+// ---- randomuuid-polyfill:end ----

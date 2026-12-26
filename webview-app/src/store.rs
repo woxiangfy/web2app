@@ -397,6 +397,7 @@ mod tests {
             minimize_on_close: false,
             float_enabled: false,
             theme: crate::model::ThemeMode::System,
+            password_save_enabled: true,
             hotkey_notice: String::new(),
         }
     }
@@ -413,6 +414,7 @@ mod tests {
             minimize_on_close: true,
             float_enabled: true,
             theme: crate::model::ThemeMode::Dark,
+            password_save_enabled: false,
             hotkey_notice: String::new(),
         }
     }
@@ -625,6 +627,7 @@ mod tests {
   "minimize_on_close": false,
   "float_enabled": false,
   "theme": "system",
+  "password_save_enabled": true,
   "window": {
     "x": 455,
     "y": 179,

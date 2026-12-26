@@ -21,8 +21,8 @@
       见 webview-app/capabilities/settings-window.json）。
     · 底部操作区固定：内容再多，保存按钮也不会被滚出视野。
   ⚠️ 元素 id（hkCurrent / captureBtn / hkCtrl / hkAlt / hkShift / keySelect / hkPreview /
-     hkStatus / trayEnabled / minimizeOnClose / floatEnabled / themeSelect / showFloatBtn /
-     quitBtn / clearDataBtn / saveBtn / closeBtn / status）是与脚本、探针的接口，改名要同步改。
+     hkStatus / trayEnabled / minimizeOnClose / floatEnabled / passwordSaveEnabled / themeSelect /
+     showFloatBtn / quitBtn / clearDataBtn / saveBtn / closeBtn / status）是与脚本、探针的接口，改名要同步改。
 
   唤醒快捷键的交互（2026-11-03 重做，起因：使用者指「手动选择」分不清组合键还是单键）：
     · 词表只有一种：**组合键 = 修饰键（Ctrl / Alt / Shift 至少一个）+ 主键**；空主键 = 不设置。
@@ -333,6 +333,13 @@
         </div>
       </div>
 
+      <div class="card">
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="passwordSaveEnabled"/> 保存网页登录账号密码</label>
+          <div class="sub">默认开启：登录网站时保存账号密码，下次打开该网站自动填充。取消勾选后不再保存新密码，已保存的密码仍会自动填充；如需清除已保存的密码，请用下方「清除全部」。</div>
+        </div>
+      </div>
+
       <!-- 「退出程序」（v1.75）：启用托盘 / 悬浮图标后「关闭窗口」只等于隐藏，程序继续驻留；
            没有启用托盘时，托盘的「退出」菜单项并不存在 ⇒ 用户会找不到任何退出入口。
            放在设置页是因为 Shift+F1 能随时把本页打开，与窗口是否可见无关。 -->
@@ -549,6 +556,8 @@
       document.getElementById("trayEnabled").checked = s.tray_enabled;
       document.getElementById("minimizeOnClose").checked = s.minimize_on_close;
       document.getElementById("floatEnabled").checked = !!s.float_enabled;
+      // 缺省 / undefined 一律按开启处理（旧版设置文件没有该字段时保持「默认保存」）
+      document.getElementById("passwordSaveEnabled").checked = s.password_save_enabled !== false;
       document.getElementById("themeSelect").value = s.theme || "system";
     } catch (e) {
       loadFailed = true;
@@ -658,6 +667,7 @@
       tray_enabled: document.getElementById("trayEnabled").checked,
       minimize_on_close: document.getElementById("minimizeOnClose").checked,
       float_enabled: document.getElementById("floatEnabled").checked,
+      password_save_enabled: document.getElementById("passwordSaveEnabled").checked,
       theme: document.getElementById("themeSelect").value
     };
     try {

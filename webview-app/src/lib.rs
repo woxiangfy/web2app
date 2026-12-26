@@ -560,7 +560,8 @@ pub fn run() {
             .initialization_script(format!("window.web2appExtra = {};", config::extra_json()))
             // 页内查找条（Ctrl+F）：双壳共用 `src/findbar.js`（Electron 经 preload 注入同一份）。
             // 主世界 + document-start 注入，先于页面脚本挂 keydown（捕获阶段），
-            // 避免站点自己的 Ctrl+F 抢先吃掉。脚本自身带 `window.self === window.top` 守卫。
+            // 避免站点自己的 Ctrl+F 抢先吃掉。WebView2 会把初始化脚本注入**所有 frame**：
+            // 顶层框架跑查找条 UI + 协调器，子框架跑 worker（搜 iframe 内文字，见脚本头注释）。
             .initialization_script(include_str!("findbar.js"));
 
             // Windows 专属链：禁用拖放 handler + 注入拖拽 polyfill。

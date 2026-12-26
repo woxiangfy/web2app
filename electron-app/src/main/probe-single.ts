@@ -582,7 +582,8 @@ async function probeSec11SettingsContract(ctx: ProbeContext, p: Probe, HK: Hotke
     '序列化输出为规范 JSON（旧版 serde_json 必须能原样读回）',
     JSON.stringify(tolerant) ===
       '{"wake_hotkey":{"ctrl":false,"alt":true,"shift":false,"key":"Digit4"},' +
-        '"tray_enabled":true,"minimize_on_close":true,"float_enabled":false,"theme":"system"}',
+        '"tray_enabled":true,"minimize_on_close":true,"float_enabled":false,"theme":"system",' +
+        '"password_save_enabled":true}',
     JSON.stringify(tolerant)
   )
   const emptySt = parseSettings(null)
@@ -594,6 +595,18 @@ async function probeSec11SettingsContract(ctx: ProbeContext, p: Probe, HK: Hotke
       !emptySt.minimize_on_close &&
       !emptySt.float_enabled,
     JSON.stringify(emptySt)
+  )
+  const legacyPwd = parseSettings({
+    wake_hotkey: { ctrl: false, alt: true, shift: false, key: 'Digit4' },
+    tray_enabled: true,
+    minimize_on_close: false,
+    float_enabled: false,
+    theme: 'dark',
+  })
+  p.check(
+    '旧 settings.json 缺 password_save_enabled → 默认开启（不影响已有安装）',
+    legacyPwd.password_save_enabled === true && parseSettings(null).password_save_enabled === true,
+    JSON.stringify(legacyPwd)
   )
   const partial = parseSettings({ wake_hotkey: { key: 'F1' } })
   p.check(
@@ -635,6 +648,7 @@ async function probeSec11SettingsContract(ctx: ProbeContext, p: Probe, HK: Hotke
       minimize_on_close: true,
       float_enabled: false,
       theme: 'system',
+      password_save_enabled: true,
     }
     saveSettings(loc, want)
     const back = loadSettings(loc)
@@ -1065,6 +1079,40 @@ async function probeSec13SettingsWindow(ctx: ProbeContext, p: Probe, HK: HotkeyC
       `themeSource=${nativeTheme.themeSource} mem=${ctx.m3.getSettings().theme}`
     )
 
+    // ④c 网页登录密码保存开关：设置页勾选框回显当前值、取消勾选保存后落盘、再勾选恢复。
+    const pwdMemBefore = ctx.m3.getSettings().password_save_enabled
+    const pwdCbBefore = await uiJs(
+      `JSON.stringify(document.getElementById('passwordSaveEnabled').checked)`
+    )
+    await uiJs(
+      `(() => { document.getElementById('passwordSaveEnabled').checked = false; return true })()`
+    )
+    await uiJs(`document.getElementById('saveBtn').click(); true`)
+    const pwdOff = await waitUntil(
+      async () => ctx.m3.getSettings().password_save_enabled === false,
+      3000
+    )
+    p.check(
+      '网页登录密码保存：设置页回显当前值，取消勾选保存后关闭并落盘',
+      pwdCbBefore === JSON.stringify(pwdMemBefore) &&
+        pwdOff &&
+        loadSettings(ctx.m3.storeLoc).settings.password_save_enabled === false,
+      `cb=${pwdCbBefore} memBefore=${pwdMemBefore} mem=${ctx.m3.getSettings().password_save_enabled}`
+    )
+    await uiJs(
+      `(() => { document.getElementById('passwordSaveEnabled').checked = true; return true })()`
+    )
+    await uiJs(`document.getElementById('saveBtn').click(); true`)
+    const pwdOn = await waitUntil(
+      async () => ctx.m3.getSettings().password_save_enabled === true,
+      3000
+    )
+    p.check(
+      '网页登录密码保存：重新勾选保存后恢复开启',
+      pwdOn && loadSettings(ctx.m3.storeLoc).settings.password_save_enabled === true,
+      `mem=${ctx.m3.getSettings().password_save_enabled}`
+    )
+
     // ⑤ 捕获路径同一条规则：按下**裸键**不接收（继续等），按 Esc 才退出捕获
     await uiJs(`document.getElementById('captureBtn').click(); true`)
     await uiJs(
@@ -1198,6 +1246,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     minimize_on_close: true,
     float_enabled: false,
     theme: 'system',
+    password_save_enabled: true,
   })
   win.close()
   await sleep(500)
@@ -1219,6 +1268,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     minimize_on_close: false,
     float_enabled: true,
     theme: 'system',
+    password_save_enabled: true,
   })
   await sleep(300)
   win.close()
@@ -1259,6 +1309,7 @@ async function probeSec14CloseToTray(ctx: ProbeContext, p: Probe, HK: HotkeyCtor
     minimize_on_close: false,
     float_enabled: false,
     theme: 'system',
+    password_save_enabled: true,
   })
   p.check('关闭托盘开关后图标已销毁（复原）', !ctx.m3.hasTray(), 'hasTray() = true')
   // ⚠️ 悬浮球是**真实窗口**（always-on-top），必须确认已随开关关闭而销毁，别留在使用者桌面上。
@@ -1342,6 +1393,221 @@ async function probeSec15PageBehavior(p: Probe, wc: MainWebContents, base: strin
     findResult.installed && findResult.host && findResult.count === '1/1' &&
       findResult.highlighted && findResult.closed,
     JSON.stringify(findResult)
+  )
+
+  // ---------- 页内查找条：iframe 内文本（顶层控制器 ↔ 子框架 worker） ----------
+  // 动态插一个 srcdoc iframe：Word 只出现在 iframe 里。要求 ① 子框架拿到 worker 注入
+  // （Electron 靠内容窗口的 nodeIntegrationInSubFrames + preload 子框架分支）；
+  // ② 顶层计数 1/1；③ 当前高亮登记在 iframe 自己的 document 上；④ 焦点在 iframe 内按
+  // Ctrl+F 也能打开顶层面板；⑤ Esc 关闭后子框架高亮一起清掉。
+  await wc.executeJavaScript(
+    `(() => {
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_frame__';
+       f.srcdoc = '<!doctype html><html><body><p id="p">w2aFrameFindToken</p></body></html>';
+       document.body.appendChild(f);
+       return true;
+     })()`,
+    true
+  )
+  const frameFindReady = await waitUntil(async () => {
+    try {
+      return Boolean(await wc.executeJavaScript(
+        `(() => { const f = document.getElementById('__w2a_find_frame__');
+           return !!(f && f.contentWindow &&
+                     f.contentWindow.__web2appFindFrameInstalled === true &&
+                     f.contentDocument && f.contentDocument.body &&
+                     f.contentDocument.body.textContent.indexOf('w2aFrameFindToken') >= 0); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 4000)
+  p.check('查找条：iframe 子框架已拿到 worker 注入', frameFindReady, '4s 内子框架未就绪')
+
+  await wc.executeJavaScript("window.__web2appFind.search('w2aFrameFindToken'); true", true)
+  const frameState = async (): Promise<{
+    count: string | null
+    inChild: boolean
+    inTop: boolean
+  }> => {
+    const raw = (await wc.executeJavaScript(
+      `(() => {
+         const f = document.getElementById('__w2a_find_frame__');
+         const host = document.getElementById('__web2app_findbar__');
+         const countEl = host && host.shadowRoot && host.shadowRoot.querySelector('.w2f-count');
+         const childHl = f && f.contentWindow && f.contentWindow.CSS && f.contentWindow.CSS.highlights
+           ? f.contentWindow.CSS.highlights.get('web2app-find-current') : null;
+         const topHl = window.CSS && CSS.highlights ? CSS.highlights.get('web2app-find-current') : null;
+         return JSON.stringify({
+           count: countEl ? countEl.textContent : null,
+           inChild: !!(childHl && childHl.size > 0),
+           inTop: !!(topHl && topHl.size > 0),
+         });
+       })()`,
+      true
+    )) as string
+    return JSON.parse(raw) as { count: string | null; inChild: boolean; inTop: boolean }
+  }
+  let frameFound = { count: null as string | null, inChild: false, inTop: false }
+  await waitUntil(async () => {
+    try {
+      frameFound = await frameState()
+      return frameFound.count === '1/1' && frameFound.inChild && !frameFound.inTop
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    '页内查找条：iframe 内文本可被搜到，计数 1/1 且高亮落在子框架 document 上',
+    frameFound.count === '1/1' && frameFound.inChild && !frameFound.inTop,
+    JSON.stringify(frameFound)
+  )
+
+  // Esc 关闭（顶层）→ 子框架高亮也必须清掉（异步 postMessage，留 waitUntil）
+  await wc.executeJavaScript(
+    "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true",
+    true
+  )
+  const frameCleared = await waitUntil(async () => {
+    try {
+      const s = await frameState()
+      return s.count === null && !s.inChild
+    } catch {
+      return false
+    }
+  }, 2000)
+  p.check('页内查找条：Esc 关闭后子框架高亮一并清除', frameCleared, '2s 内子框架高亮未清')
+
+  // 焦点在 iframe 内按 Ctrl+F：事件不冒泡到顶层，必须由 worker 上报后打开顶层面板
+  const frameShortcut = await (async () => {
+    await wc.executeJavaScript(
+      `(() => {
+         const f = document.getElementById('__w2a_find_frame__');
+         f.contentWindow.dispatchEvent(new f.contentWindow.KeyboardEvent('keydown', {
+           key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true,
+         }));
+         return true;
+       })()`,
+      true
+    )
+    return waitUntil(async () => {
+      try {
+        return Boolean(await wc.executeJavaScript(
+          `(() => { const host = document.getElementById('__web2app_findbar__');
+             return !!(host && host.shadowRoot &&
+                       host.shadowRoot.activeElement &&
+                       host.shadowRoot.activeElement.className === 'w2f-input'); })()`,
+          true
+        ))
+      } catch {
+        return false
+      }
+    }, 2000)
+  })()
+  p.check('页内查找条：焦点在 iframe 内按 Ctrl+F 也能打开顶层面板并聚焦输入框', frameShortcut, '2s 内面板未打开')
+  await wc.executeJavaScript(
+    `(() => {
+       window.__web2appFind.close();
+       const f = document.getElementById('__w2a_find_frame__');
+       if (f) f.remove();
+       return true;
+     })()`,
+    true
+  )
+
+  // ---------- 页内查找条：shadow DOM 内的 iframe 与 about:blank 帧（单窗口模式） ----------
+  // ① 开放 shadow root 里的 iframe：querySelectorAll 看不见它，需深度遍历才能参与搜索；
+  // ② about:blank + document.write 的 iframe：Electron preload 不进这种帧，靠主进程在
+  //    子框架加载完成 / 真实 Ctrl+F 时补注入（findbar.js 按 document 身份判重）。
+  await wc.executeJavaScript(
+    `(() => {
+       const host = document.createElement('div');
+       host.id = '__w2a_find_shadow_host__';
+       document.body.appendChild(host);
+       const sr = host.attachShadow({ mode: 'open' });
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_shadow_frame__';
+       f.srcdoc = '<!doctype html><html><body><p>w2aSingleShadowToken</p></body></html>';
+       sr.appendChild(f);
+       window.__w2aShadowFrame = f;
+       const b = document.createElement('iframe');
+       b.id = '__w2a_find_blank_frame__';
+       document.body.appendChild(b);
+       setTimeout(() => {
+         b.contentDocument.open();
+         b.contentDocument.write('<!doctype html><html><body><p>w2aSingleBlankToken</p></body></html>');
+         b.contentDocument.close();
+       }, 80);
+       return true;
+     })()`,
+    true
+  )
+  const singleShadowReady = await waitUntil(async () => {
+    try {
+      return Boolean(await wc.executeJavaScript(
+        `(() => { const f = window.__w2aShadowFrame;
+           return !!(f && f.contentWindow && f.contentWindow.__web2appFindFrameInstalled === true &&
+                     f.contentDocument && f.contentDocument.body &&
+                     f.contentDocument.body.textContent.indexOf('w2aSingleShadowToken') >= 0); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 4000)
+  await wc.executeJavaScript("window.__web2appFind.search('w2aSingleShadowToken'); true", true)
+  const singleShadowCount = await waitUntil(async () => {
+    try {
+      return Boolean(await wc.executeJavaScript(
+        `(() => { const h = document.getElementById('__web2app_findbar__');
+           const c = h && h.shadowRoot && h.shadowRoot.querySelector('.w2f-count');
+           return !!(c && c.textContent === '1/1'); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    '页内查找条：shadow DOM 内的 iframe 文本可被搜到（计数 1/1）',
+    singleShadowReady && singleShadowCount,
+    `ready=${singleShadowReady} count=${singleShadowCount}`
+  )
+  await sleep(350)
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'f', modifiers: ['control'] })
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'f', modifiers: ['control'] })
+  await sleep(200)
+  await wc.executeJavaScript("window.__web2appFind.search('w2aSingleBlankToken'); true", true)
+  const singleBlankCount = await waitUntil(async () => {
+    try {
+      return Boolean(await wc.executeJavaScript(
+        `(() => { const h = document.getElementById('__web2app_findbar__');
+           const c = h && h.shadowRoot && h.shadowRoot.querySelector('.w2f-count');
+           return !!(c && c.textContent === '1/1'); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    '页内查找条：about:blank iframe（document.write）主进程补注入后可搜（计数 1/1）',
+    singleBlankCount,
+    `count=${singleBlankCount}`
+  )
+  await wc.executeJavaScript(
+    `(() => {
+       window.__web2appFind.close();
+       for (const id of ['__w2a_find_shadow_host__', '__w2a_find_blank_frame__']) {
+         const el = document.getElementById(id);
+         if (el) el.remove();
+       }
+       window.__w2aShadowFrame = null;
+       return true;
+     })()`,
+    true
   )
 
   // ---------- Ctrl+滚轮缩放（单窗口模式） ----------
@@ -1738,6 +2004,33 @@ async function probeSec18PasswordManager(
     `filled=${spaFilled} bubble=${await readBubble()} entries=${JSON.stringify(readEntries())}`
   )
 
+  // 18k / 18l 关闭「保存网页登录账号密码」：已保存的密码仍自动填充（与 WebView2 一致），
+  // 但新登录成功不再落盘（主进程按 disabled 拒绝暂存 / 提交，不弹「登录成功后自动保存」）。
+  ctx.m3.saveSettings({ ...ctx.m3.getSettings(), password_save_enabled: false })
+  await nav('/login.html')
+  const stillFilled = await waitUntil(async () => {
+    const v = await readValues()
+    return v.includes('"u":"probeuser"') && v.includes('"p":"probepass123"')
+  }, 4000)
+  p.check(
+    '18k 关闭密码保存后：已保存的密码仍自动填充',
+    stillFilled,
+    `values=${await readValues()}`
+  )
+  rmSync(file, { force: true })
+  await nav('/login-success.html')
+  await typeAndSubmit()
+  const disabledNav = await waitUntil(async () => {
+    const href = (await wc.executeJavaScript('location.href', true)) as string
+    return href.includes('/login-ok.html')
+  }, 5000)
+  await sleep(2500)
+  p.check(
+    '18l 关闭密码保存后：登录成功不再保存新凭据',
+    disabledNav && readEntries().length === 0 && !existsSync(file),
+    `nav=${disabledNav} entries=${JSON.stringify(readEntries())} exists=${existsSync(file)}`
+  )
+  ctx.m3.saveSettings({ ...ctx.m3.getSettings(), password_save_enabled: true })
   rmSync(file, { force: true })
 }
 

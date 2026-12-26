@@ -10,6 +10,7 @@
  *   "minimize_on_close": false,
  *   "float_enabled": false,
  *   "theme": "system",
+ *   "password_save_enabled": true,
  *   "window": { "x": 100, "y": 200, "width": 1100, "height": 650, "maximized": false },
  *   "float_window": { "x": 12, "y": 240, "width": 84, "height": 84, "edge": "left" }
  * }
@@ -17,7 +18,7 @@
  *
  * 契约四要素（改动任何一项都等于破坏双壳兼容，见 docs/electron-plan.md §3）：
  *   1. **字段名与嵌套结构**：`{ wake_hotkey: { ctrl, alt, shift, key }, tray_enabled,
- *      minimize_on_close, float_enabled, theme }`；
+ *      minimize_on_close, float_enabled, theme, password_save_enabled }`；
  *      `key` 是 JS `KeyboardEvent.code`（`"Digit4"` / `"F1"` / `"KeyA"`）。
  *   2. **文件路径**：`<data_dir>\settings.json` —— **与 Tauri 版同一个规则、同一个位置**
  *      （`portable.ts` 已按 `config.json` 的 `data_dir` 解析出 `dataDir`，这里只拼文件名；
@@ -26,9 +27,10 @@
  *      ⚠️ `data_dir = ""`（系统默认目录）时两壳的「系统默认」不是同一个磁盘位置
  *      （Tauri `%LOCALAPPDATA%` / Electron `%APPDATA%`，见 `docs/packaging-config.md` §4.3 要点 4）
  *      ⇒ 该模式下这个文件各自落在自己那份数据目录里，属数据目录既有的、已文档化的差异。
- *   3. **默认值全关 / 跟随系统**：不设唤醒快捷键、不启用托盘、关闭即退出、不启用悬浮窗、
- *      `theme = "system"`。
- *   4. **键序**：设置五键在前、`window`、`float_window` 在后（与 serde 的字段序一致），
+ *   3. **默认值**：不设唤醒快捷键、不启用托盘、关闭即退出、不启用悬浮窗、
+ *      `theme = "system"`；**网页登录密码保存默认开启**（`password_save_enabled = true`，
+ *      2026-12-25：旧版 `settings.json` 缺该字段时必须按开启解析，不影响已有安装）。
+ *   4. **键序**：设置六键在前、`window`、`float_window` 在后（与 serde 的字段序一致），
  *      两壳写出来的字节形态必须一样（`writeDocument()` 统一规范化）。
  *
  * **2026-09-23 合并**：此前窗口几何单独占一个 `window-state.json`。现在只剩这一个文件，
@@ -80,6 +82,8 @@ export interface Settings {
   float_enabled: boolean
   /** 窗口主题：跟随系统（默认）/ 强制浅色 / 强制深色 */
   theme: ThemeMode
+  /** 是否保存网页登录账号密码（默认开启；关闭后不再保存新密码，已保存的仍自动填充） */
+  password_save_enabled: boolean
 }
 
 /** 与 `settings.rs::Settings::default()` 逐字段一致。 */
@@ -89,6 +93,7 @@ export const DEFAULT_SETTINGS: Settings = {
   minimize_on_close: false,
   float_enabled: false,
   theme: 'system',
+  password_save_enabled: true,
 }
 
 /**
@@ -176,6 +181,8 @@ export function parseSettings(v: unknown): Settings {
     minimize_on_close: toBool(o.minimize_on_close, DEFAULT_SETTINGS.minimize_on_close),
     float_enabled: toBool(o.float_enabled, DEFAULT_SETTINGS.float_enabled),
     theme: parseTheme(o.theme),
+    // ⚠️ 旧版 settings.json 没有该字段 ⇒ 必须按默认值 true 解析（已有安装升级后仍保存密码）
+    password_save_enabled: toBool(o.password_save_enabled, DEFAULT_SETTINGS.password_save_enabled),
   }
 }
 
@@ -219,6 +226,8 @@ export function mergeIncomingSettings(v: unknown, current: Settings): Settings {
     minimize_on_close: bool(o.minimize_on_close, current.minimize_on_close),
     float_enabled: bool(o.float_enabled, current.float_enabled),
     theme: themeOf(o.theme, current.theme),
+    // 兜底设置页不提交该字段 ⇒ 沿用当前值（旧配置读出来是 true），不得被重置
+    password_save_enabled: bool(o.password_save_enabled, current.password_save_enabled),
   }
 }
 

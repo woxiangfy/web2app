@@ -33,6 +33,11 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// serde 缺字段默认值：`password_save_enabled` 缺省必须为 true（旧配置兼容）。
+fn default_true() -> bool {
+    true
+}
+
 /// 应用设置（持久化到 JSON）。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
@@ -49,6 +54,11 @@ pub struct Settings {
     /// 窗口主题：跟随系统（默认）/ 浅色 / 深色。旧版文件缺该字段时按 system 解析。
     #[serde(default)]
     pub theme: ThemeMode,
+    /// 是否保存网页登录账号密码（默认开启）。
+    /// `#[serde(default = "default_true")]`：旧版 settings.json 缺该字段时按 true 解析
+    /// （不能落成 bool 默认的 false，否则已有安装升级后会静默关闭密码保存）。
+    #[serde(default = "default_true")]
+    pub password_save_enabled: bool,
     /// 启动时检测到「主进程判为不合法」的旧快捷键后留下的提示（给人看的原因）。
     /// `#[serde(skip)]` ⇒ **不写进 settings.json**，也不从设置页的保存载荷里读；
     /// 只经 `get_settings` 的 `SettingsView` 发给设置页一次，保存成功后自然归空。
@@ -85,6 +95,8 @@ impl Default for Settings {
             float_enabled: false,
             // 默认【跟随系统】主题。
             theme: ThemeMode::System,
+            // 默认【开启】网页登录密码保存（已有安装升级后也按开启处理）。
+            password_save_enabled: true,
             // 进程内提示：默认没有。
             hotkey_notice: String::new(),
         }
@@ -122,6 +134,38 @@ mod tests {
         assert_eq!(s.theme, ThemeMode::System);
         // 主题序列化为小写字符串，与 Electron 侧逐字一致
         assert_eq!(serde_json::to_string(&ThemeMode::Dark).unwrap(), "\"dark\"");
+    }
+
+    /// 旧版 `settings.json` 缺 `password_save_enabled` 时按**开启**解析（不改变已有安装行为）。
+    #[test]
+    fn missing_password_save_enabled_defaults_to_true() {
+        let v: serde_json::Value = serde_json::json!({
+            "wake_hotkey": {"ctrl": false, "alt": false, "shift": false, "key": ""},
+            "tray_enabled": true,
+            "minimize_on_close": false,
+            "float_enabled": false,
+            "theme": "dark"
+        });
+        let s: Settings = serde_json::from_value(v).expect("旧文件必须仍可解析");
+        assert!(s.password_save_enabled, "缺字段必须默认开启密码保存");
+        assert_eq!(s.theme, ThemeMode::Dark);
+    }
+
+    /// 显式关闭必须原样落盘 / 读回，且默认值确实是 true。
+    #[test]
+    fn password_save_enabled_roundtrip_and_default() {
+        assert!(
+            Settings::default().password_save_enabled,
+            "默认必须开启密码保存"
+        );
+        let s = Settings {
+            password_save_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"password_save_enabled\":false"), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!back.password_save_enabled);
     }
 
     /// `hotkey_notice` 是进程内提示：不落盘、也不从保存载荷里读。

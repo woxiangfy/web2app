@@ -616,7 +616,12 @@
         // 只认逻辑键位（不用 e.code：AZERTY 上物理 KeyZ 生出的是 'w'、物理 KeyW 生出的
         // 是 'z'，按物理码判会把 Ctrl+Z 撤销变成关页签）。
         const isW = e.key === "w" || e.key === "W";
-        if (!isW || e.repeat) return;
+        if (!isW) return;
+        // 长按（repeat）不连关；但重复事件仍要吃掉，否则会落到页面自己的 Ctrl+W。
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
         e.preventDefault();
         const active = items.find((t) => t.active);
         // 首页不可关：home 标记由宿主下发（规则本体仍只有 tabs.rs::is_home_index /

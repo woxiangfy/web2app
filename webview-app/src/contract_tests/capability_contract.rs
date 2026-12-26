@@ -406,6 +406,18 @@ fn tab_close_shortcut_wired_on_both_focus_paths() {
         ELECTRON_TAB_SPAWN.contains("attachCloseTabShortcut(view.webContents"),
         "tab-spawn.ts 必须在每个内容视图上挂 Ctrl+W（焦点在网页内时的通路）"
     );
+    // Electron 启动时必须移除默认应用菜单：Window>Close 带 Ctrl+W accelerator，
+    // 任何一次漏拦都会直接关宿主窗口（2026-12-24 长按 repeat 根因）。
+    assert!(
+        ELECTRON_INDEX.contains("\n    Menu.setApplicationMenu(null)\n"),
+        "index.ts 必须在 whenReady 后、建窗前 Menu.setApplicationMenu(null)（否则 Window>Close 的 Ctrl+W 会关宿主窗口）"
+    );
+    // repeat 也必须先 preventDefault，只是不触发 onClose —— 不能按 isCloseTabKey 整条早退。
+    assert!(
+        ELECTRON_PAGE_BEHAVIOR.contains("if (!isCloseTabChord(input)) return")
+            && ELECTRON_PAGE_BEHAVIOR.contains("if (isCloseTabKey(input)) onClose()"),
+        "attachCloseTabShortcut 必须对所有 Ctrl+W 组合（含长按 repeat）preventDefault，再只对非 repeat 触发关闭"
+    );
     // 双壳判据必须一致：都排除 Shift / Alt / Meta 与长按。
     for (file, needle) in [
         (TAB_KEYS_JS, "e.shiftKey || e.altKey || e.metaKey"),

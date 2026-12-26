@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { isInternalUrl, isSplashUrl, navFailText } from '../src/main/nav-text.ts'
+import { externalSchemeOf, isInternalUrl, isSplashUrl, navFailText } from '../src/main/nav-text.ts'
 
 test('navFailText：debug 包保留 URL 与 net error code（单窗口与页签共用）', () => {
   assert.equal(
@@ -48,4 +48,40 @@ test('isInternalUrl：内部 scheme 六项全覆盖，真实网页与空串判�
   for (const u of ['https://example.com/', 'http://127.0.0.1:8080/', 'file:///c:/x.html']) {
     assert.equal(isInternalUrl(u), false, `应判真实地址：${u}`)
   }
+})
+
+test('externalSchemeOf：只把非本壳 scheme 判成外部协议（WebClientPrint 形态也在内）', () => {
+  // ERP 打印插件真实形态：webclientprintvi:-getPrinters:https://…/WebClientPrintAPI.ashx?sid=…
+  assert.equal(
+    externalSchemeOf('webclientprintvi:-getPrinters:https://erp.example.com/WebClientPrintAPI.ashx?sid=1'),
+    'webclientprintvi:'
+  )
+  for (const [u, want] of [
+    ['mailto:a@b.com', 'mailto:'],
+    ['tel:12345', 'tel:'],
+    ['ms-settings:display', 'ms-settings:'],
+  ] as const) {
+    assert.equal(externalSchemeOf(u), want, `应判外部协议：${u}`)
+  }
+  // 本壳 / Chromium 自己消费的协议一律不记（否则每次启动/壳页面导航都会刷屏）
+  for (const u of [
+    'https://example.com/',
+    'http://127.0.0.1:8080/auth',
+    'file:///c:/x.html',
+    'data:text/html,hi',
+    'blob:https://example.com/1',
+    'javascript:void(0)',
+    'about:blank',
+    'chrome://version',
+    'devtools://x',
+    'splash://localhost/',
+    'settings://localhost/',
+    'shell://localhost/',
+    'floaticon://localhost/',
+    'https://splash.localhost/',
+    '',
+  ]) {
+    assert.equal(externalSchemeOf(u), null, `不应判外部协议：${u || '(空串)'}`)
+  }
+  assert.equal(externalSchemeOf('not a url'), null)
 })

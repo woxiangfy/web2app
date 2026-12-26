@@ -20,7 +20,7 @@
    **单壳专属**：`tab_title.js` / `tab_keys.js` / `tab_doc_ready.js` / `dnd_polyfill.js`（WebView2/Tauri 注入，Electron 不消费）、
    `mobilebar/*.js`（仅 Tauri 移动端；6 个分片由 `lib.rs` 按序拼成同一个 IIFE）、`floaticon.html`（仅 Electron）。
    `src/{proxy.rs,resolve.rs}` 经 sidecar `#[path]` 同源复用 —— 改一必双壳验证。
-2. **测试门禁**：改动后 `cargo test --all` 必须全绿（当前 378 通过 / 6 ignored）；`src/contract_tests/`（按领域 21 个子模块）
+2. **测试门禁**：改动后 `cargo test --all` 必须全绿（当前 381 通过 / 6 ignored）；`src/contract_tests/`（按领域 21 个子模块）
    是静态契约守卫 —— 改 `capabilities/*.json` 或注入脚本的事件名会被它拦下。
    ⚠️ **平台专属代码在桌面 CI 上有盲区**：`#[cfg(not(windows))]` 的调用点与定义在 Windows 上**一起消失**，
    于是「跨模块引用私有 fn」能一路绿到 Android 打包才 `error[E0603]`（2026-11-19 真实事故）。
@@ -76,10 +76,15 @@
 > 「登录密码保存」两壳**机制不同**：本壳走 WebView2 原生（`ICoreWebView2Settings4::IsPasswordAutosaveEnabled`，`src/webview_hooks.rs`），
 > Electron 壳为自研（preload 采集 / 填充 + `safeStorage`，见 `../electron-app/AGENTS.md` 硬约束 18）。
 > **不得在 Tauri 侧再注入 Electron 那段** —— WebView2 已原生弹一次，会双弹窗。
+> 设置页开关 `password_save_enabled`（默认 `true`，旧 `settings.json` 缺字段按 `true` 解析不影响已有安装）：
+> `save_settings` 字段变化时 `apply_password_autosave(&app, enabled)` 对全部已存在窗口调
+> `SetIsPasswordAutosaveEnabled`，新建 webview 在 `register_webview_hooks` 读当前设置；关闭后只停止保存新密码、
+> 不弹保存提示，**已保存的密码仍自动填充**（WebView2 原生语义）；守卫 `contract_tests/webview2_password_autosave.rs`
+> 与跨壳契约 `contract_tests/password_save_setting_contract.rs`。
 
 - 鉴权链路原理与凭据主机白名单：[docs/proxy-auth.md](docs/proxy-auth.md)
-- 设置窗口版式、7 个配置项（含窗口主题 `theme`）与 `settings.json` 落点/原子写：[docs/settings-ui.md](docs/settings-ui.md)
-- 页内查找条 Ctrl+F（双壳共用 `src/findbar.js`）：[../docs/findbar.md](../docs/findbar.md)
+- 设置窗口版式、8 个配置项（含窗口主题 `theme`、保存网页登录账号密码 `password_save_enabled`）与 `settings.json` 落点/原子写：[docs/settings-ui.md](docs/settings-ui.md)
+- 页内查找条 Ctrl+F（双壳共用 `src/findbar.js`，含 iframe 子框架内容）：[../docs/findbar.md](../docs/findbar.md)
 - 悬浮球（形态 / 单击 toggle / 拖动吸附 / 圆形命中 / 逐轮演进 / `--float-probe`）：[docs/float-ball.md](docs/float-ball.md)
 - Android（构建准备 / 补丁脚本与补丁链契约 / 底栏 / 启动排障史 / 数据目录）：[docs/android.md](docs/android.md)（索引 + 4 分册，见 `docs/android/`）
 - 8 条 CI workflow / 打包字段 / 动态解析与安全模型 / Android 签名：[docs/workflows.md](docs/workflows.md)
@@ -106,7 +111,7 @@ Windows / Android 的完整环境要求、Android 构建命令、测试分组计
 | [docs/build-test.md](docs/build-test.md) | 环境要求、Windows / Android 构建命令、测试与计数、悬浮球探针、常见问题、目录结构 |
 | [docs/tauri-config.md](docs/tauri-config.md) | `src/config.rs` 编译期常量全文 + 诊断日志（`debug` 开关）契约 |
 | [docs/proxy-auth.md](docs/proxy-auth.md) | 本地反向代理工作原理、入口密钥门禁、直连模式凭据主机白名单 |
-| [docs/settings-ui.md](docs/settings-ui.md) | 设置窗口版式与拖动/事件权限、7 个配置项（含窗口主题）、`settings.json` 落点与写入契约 |
+| [docs/settings-ui.md](docs/settings-ui.md) | 设置窗口版式与拖动/事件权限、8 个配置项（含窗口主题、保存网页登录账号密码）、`settings.json` 落点与写入契约 |
 | [../docs/findbar.md](../docs/findbar.md) | 页内查找条 Ctrl+F：双壳共用 `findbar.js` 的行为、注入点与契约守卫 |
 | [docs/float-ball.md](docs/float-ball.md) | 桌面悬浮球：功能行为、设置项、v1.67–v1.80 演进与真机取证、`--float-probe` |
 | [docs/workflows.md](docs/workflows.md) | 8 条 workflow 完整用法、打包字段说明、动态解析与安全模型、Android 签名 |

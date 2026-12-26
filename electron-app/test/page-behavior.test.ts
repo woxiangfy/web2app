@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
+  attachCloseTabShortcut,
   canHistoryGoBack,
   canHistoryGoForward,
   contextMenuTemplate,
@@ -20,6 +21,7 @@ import {
   isCloseTabKey,
   isDevtoolsKey,
   isDuplicateZoom,
+  isFindKey,
   isReloadKey,
   nextZoomLevel,
   ZOOM_DEDUPE_MS,
@@ -65,6 +67,21 @@ test('isDevtoolsKey：只认 F12 的 keyDown（keyUp 不算，否则一次按键
   assert.equal(isDevtoolsKey(undefined), false)
 })
 
+// ---------- isFindKey：Ctrl/Cmd+F（主进程补注入子框架的触发键） ----------
+
+test('isFindKey：只认 Ctrl/Cmd+F 的 keyDown（与 findbar.js 的 isFindShortcut 同判据）', () => {
+  assert.equal(isFindKey({ type: 'keyDown', key: 'f', control: true }), true)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'F', control: true }), true)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'f', meta: true }), true)
+  assert.equal(isFindKey({ type: 'keyUp', key: 'f', control: true }), false)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'f' }), false)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'f', control: true, shift: true }), false)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'f', control: true, alt: true }), false)
+  assert.equal(isFindKey({ type: 'keyDown', key: 'g', control: true }), false)
+  assert.equal(isFindKey(null), false)
+  assert.equal(isFindKey(undefined), false)
+})
+
 // ---------- isCloseTabKey：只认 Ctrl+W（不带 Shift/Alt/Meta、不连按） ----------
 
 test('isCloseTabKey：只认 Ctrl+W 的 keyDown', () => {
@@ -92,6 +109,40 @@ test('isCloseTabKey：长按不连关（isAutoRepeat 直接否）', () => {
     isCloseTabKey({ type: 'keyDown', key: 'w', control: true, isAutoRepeat: true }),
     false
   )
+})
+
+test('attachCloseTabShortcut：长按 repeat 也 preventDefault（不漏给页面/菜单），但不重复关', () => {
+  type InputHandler = (event: { preventDefault: () => void }, input: unknown) => void
+  let handler: InputHandler | undefined
+  const fake = {
+    on(event: string, fn: InputHandler) {
+      assert.equal(event, 'before-input-event')
+      handler = fn
+    },
+  } as unknown as Parameters<typeof attachCloseTabShortcut>[0]
+  let closes = 0
+  attachCloseTabShortcut(fake, () => {
+    closes += 1
+  })
+  assert.ok(handler)
+  const fire = (input: unknown): number => {
+    let prevented = 0
+    handler!({ preventDefault: () => (prevented += 1) }, input)
+    return prevented
+  }
+
+  // 首次按下：preventDefault + 关一次
+  assert.equal(fire({ type: 'keyDown', key: 'w', control: true }), 1)
+  assert.equal(closes, 1)
+  // 长按 repeat：仍须 preventDefault（否则漏给默认菜单 Close / 页面自身），但不再关
+  assert.equal(fire({ type: 'keyDown', key: 'w', control: true, isAutoRepeat: true }), 1)
+  assert.equal(closes, 1)
+  // 白名单外 / 非 keyDown：不拦也不关
+  assert.equal(fire({ type: 'keyDown', key: 'w' }), 0)
+  assert.equal(fire({ type: 'keyDown', key: 'w', control: true, shift: true }), 0)
+  assert.equal(fire({ type: 'keyDown', key: 'q', control: true }), 0)
+  assert.equal(fire({ type: 'keyUp', key: 'w', control: true }), 0)
+  assert.equal(closes, 1)
 })
 
 test('cycleTabDirection：只认 Ctrl+Tab（next）/ Ctrl+Shift+Tab（prev），长按放行', () => {

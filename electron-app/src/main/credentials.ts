@@ -32,7 +32,7 @@ import {
 export interface SaveResult {
   ok: boolean
   /** 失败原因码（仅供 UI / 日志分流，不含任何凭据内容） */
-  reason?: 'invalid' | 'no-crypto' | 'write-failed'
+  reason?: 'invalid' | 'no-crypto' | 'write-failed' | 'disabled'
 }
 
 export interface CredentialStore {

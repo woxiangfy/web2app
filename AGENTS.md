@@ -111,7 +111,7 @@
 | electron-app 架构与组织结构审查（2026-11-07） | `docs/electron-app-architecture-review-2026-11-07.md` | 模块边界 / 依赖 / 跨壳复用，含分级问题与优化批次 |
 | electron-app 架构与组织结构复查（2026-12-19） | `docs/electron-app-architecture-review-2026-12-19.md` | 依赖图 / 复用收口 / 已修小问题 / 4 项待决策 |
 | 本地脚本说明 | `docs/local-scripts.md` | `scripts/` 三个入口脚本的唯一说明 |
-| 页内查找条（Ctrl+F） | `docs/findbar.md` | 双壳共用 `findbar.js` 的行为、两壳注入点与契约守卫 |
+| 页内查找条（Ctrl+F） | `docs/findbar.md` | 双壳共用 `findbar.js` 的行为（含 iframe 子框架查找与框架协议）、两壳注入点与契约守卫 |
 | 打包配置 JSON 契约 | `docs/packaging-config.md` | **索引 + 6 分册**（字段语义 / 校验 / 目标矩阵 / 打包入口） |
 | Android 端优化清单 | `docs/android-improvements.md` | **索引 + 3 分册**，唯一任务清单（含 §5 已定不做项） |
 | Android 打包「冻结契约」 | `docs/android-packaging-freeze.md` | 三层模型 / 产品输入面白名单 / L2 用自身代码替代的迁移路线 |

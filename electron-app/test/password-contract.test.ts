@@ -26,6 +26,7 @@ const indexTs = stripComments(read('src/main/index.ts'))
 const webData = stripComments(read('src/main/web-data.ts'))
 const tabsTs = stripComments(read('src/main/tabs.ts'))
 const credentialsTs = stripComments(read('src/main/credentials.ts'))
+const settingsHtml = read('../webview-app/dist/settings.html')
 
 /** 抽出两个 preload 里的密码管理段（含首尾标记行，二者必须逐字一致）。 */
 function passwordBlock(src: string, name: string): string {
@@ -245,4 +246,52 @@ test('重加密回写：先重新读盘，且只在该条目密文未变时写�
     !credentialsTs.includes('upsertCredential(doc,'),
     '不得用开头读到的旧文档 upsert（lookup 里的 doc 只用于本次查找）'
   )
+})
+
+test('设置开关「保存网页登录账号密码」：默认开启、关闭后拒绝暂存/落盘，查询仍放行', () => {
+  // 共用设置页：勾选框 + 缺省按开启回显 + 保存载荷带上开关
+  assert.ok(settingsHtml.includes('id="passwordSaveEnabled"'), '设置页缺少 #passwordSaveEnabled')
+  assert.ok(
+    settingsHtml.includes('s.password_save_enabled !== false'),
+    '设置页回显必须缺省按开启处理（旧配置缺字段时复选框保持勾选）'
+  )
+  assert.ok(
+    settingsHtml.includes(
+      'password_save_enabled: document.getElementById("passwordSaveEnabled").checked'
+    ),
+    '设置页保存载荷必须带 password_save_enabled'
+  )
+  // 主进程闸门：lookup 放行（已保存密码继续自动填充），stage / commit 受开关约束
+  const lookupBlock = appIpc.slice(
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-lookup'"),
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-stage'")
+  )
+  assert.ok(
+    lookupBlock.length > 0 && !lookupBlock.includes('password_save_enabled'),
+    '关闭保存时已保存的密码仍应可自动填充（lookup 不得被开关拦掉）'
+  )
+  const stageBlock = appIpc.slice(
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-stage'"),
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-commit'")
+  )
+  assert.ok(
+    stageBlock.includes('deps.getSettings().password_save_enabled'),
+    '关闭保存后 w2a:pwd-stage 必须拒绝暂存'
+  )
+  const commitBlock = appIpc.slice(
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-commit'"),
+    appIpc.indexOf("ipcMain.handle('w2a:pwd-forget'")
+  )
+  assert.ok(
+    commitBlock.includes('deps.getSettings().password_save_enabled'),
+    '关闭保存后 w2a:pwd-commit 必须拒绝落盘'
+  )
+  assert.ok(
+    commitBlock.indexOf('password_save_enabled') <
+      commitBlock.indexOf('deps.credentials.save(s.origin'),
+    '必须先在开关关闭时丢弃暂存，再谈落盘'
+  )
+  // 两个 preload 一致：关闭保存时不刷「账号密码未暂存（输入不合法）」假告警
+  const block = passwordBlock(mainPreload, 'preload.ts')
+  assert.ok(block.includes("reason !== 'disabled'"), '关闭保存时不得把 disabled 当成输入不合法告警')
 })

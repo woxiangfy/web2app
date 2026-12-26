@@ -8,10 +8,12 @@
  */
 import type { ResolvedTarget } from './navigate'
 import { isInternalUrl, navFailText } from './nav-text'
+import { attachNavDiagnostics, briefUrl } from './nav-diagnostics'
 import {
   attachCloseTabShortcut,
   attachContentBehaviors,
   attachCycleTabShortcut,
+  attachFindbarFrameInjection,
 } from './page-behavior'
 import type { TabManager, TabsOptions } from './tabs'
 
@@ -34,10 +36,12 @@ export interface TabSpawnDeps {
   debug: boolean
   /** 右键菜单「设置」入口 */
   openSettings: () => void
+  /** 取 `findbar.js` 源码（子框架补注入用，见 page-behavior::attachFindbarFrameInjection） */
+  readFindbar: () => string
 }
 
 export function makeTabSpawn(deps: TabSpawnDeps): TabsOptions['onSpawn'] {
-  const { resolveInitialTarget, getTabManager, devtools, debug, openSettings } = deps
+  const { resolveInitialTarget, getTabManager, devtools, debug, openSettings, readFindbar } = deps
   return async (view, label, url) => {
     // ⚠️⚠️ 新页签**不得**调 bootstrap()（其开头 stopActiveSidecar 会掐掉在服页签的代理，
     //   末尾会把主窗口导航走污染壳页面）。这里用 resolveInitialTarget 复用 target 缓存，
@@ -174,6 +178,17 @@ export function makeTabSpawn(deps: TabSpawnDeps): TabsOptions['onSpawn'] {
     })
     // M4 页面行为：F12 / 右键菜单 / F5 刷新 / Ctrl+滚轮缩放（与单窗口模式同一套实现，逐视图挂）
     attachContentBehaviors(view.webContents, { devtools, openSettings })
+    // 诊断（仅 DEBUG）：外部协议请求 / 页面控制台摘要（见 nav-diagnostics.ts），必须在 loadURL 之前挂；
+    // 顺手记下页签 wc id，用来与「文档响应 wc=…」对应（区分隐藏弹窗 wc 与真正承载的页签）。
+    if (debug) {
+      console.warn(
+        `[web2app] 新建页签：wc=${view.webContents.id} ${url ? briefUrl(url) : '(默认首页)'}`
+      )
+      attachNavDiagnostics(view.webContents, '页签')
+    }
+    // 子框架查找条补注入：Electron preload 不进 about:blank 帧，且 document.open() 会清掉
+    // 已注入 worker 的监听 —— 在子框架加载完成 / 用户按 Ctrl+F 时由主进程补注入（幂等）。
+    attachFindbarFrameInjection(view.webContents, readFindbar)
     // Ctrl+Tab / Ctrl+Shift+Tab 切换页签（焦点在网页内容里时走这条；焦点在壳上时走
     // index.ts 那条）。切换只改视图可见性，不销毁当前 webContents ⇒ 无需 setImmediate。
     attachCycleTabShortcut(view.webContents, (direction) => {

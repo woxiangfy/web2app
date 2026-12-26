@@ -237,6 +237,9 @@ export class TabManager {
         nodeIntegration: false,
         sandbox: true,
         webviewTag: false,
+        // 让 tab-preload 也进子框架：子框架分支只注入页内查找条 worker（Ctrl+F 查 iframe
+        // 内文字用），不注册任何窗口桥 / 额外配置；与单窗口 / 拖出窗口同一契约。
+        nodeIntegrationInSubFrames: true,
         // 背景视图按 Chromium 默认降速省电（探针驱动的是激活视图，不依赖隐藏视图定时器）。
         // 2026-09 订正：旧注释声称「探针下不节流、index.ts 挂完钩子后会自行调整」，该机制
         // 并不存在（index.ts 从不改它）—— 这里如实固定为 true，不随 PROBE 分叉。

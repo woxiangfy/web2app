@@ -528,6 +528,12 @@ pub(crate) fn save_settings(
         if new_settings.theme != old.theme {
             apply_theme_mode(&app, new_settings.theme);
         }
+        // 网页登录密码保存开关：立即应用到全部已存在窗口的 WebView2（该属性是 per-webview 的；
+        // 新窗口在 register_webview_hooks 里按当时的 SettingsState 设置，故两处都必要）。
+        #[cfg(windows)]
+        if new_settings.password_save_enabled != old.password_save_enabled {
+            crate::webview_hooks::apply_password_autosave(&app, new_settings.password_save_enabled);
+        }
     }
 
     // 4) 最后写内存态（临界区极小）。走到这里说明磁盘与运行期都已是新设置；
@@ -650,6 +656,7 @@ mod tests {
             minimize_on_close: true,
             float_enabled: true,
             theme: ThemeMode::Dark,
+            password_save_enabled: false,
             hotkey_notice: String::new(),
         };
         let json = serde_json::to_string(&s).unwrap();
@@ -660,6 +667,10 @@ mod tests {
         assert!(back.minimize_on_close);
         assert!(back.float_enabled);
         assert_eq!(back.theme, ThemeMode::Dark, "主题偏好必须随设置一起落盘");
+        assert!(
+            !back.password_save_enabled,
+            "密码保存开关必须随设置一起落盘"
+        );
     }
 
     // 旧版 settings.json 没有 float_enabled 字段：#[serde(default)] 必须兜成 false，
@@ -848,6 +859,7 @@ mod tests {
             minimize_on_close: false,
             float_enabled: false,
             theme: ThemeMode::System,
+            password_save_enabled: true,
             hotkey_notice: String::new(),
         };
         assert!(fallback_invalid_hotkey(&mut s), "裸 F9 应触发回退");
@@ -870,6 +882,7 @@ mod tests {
             minimize_on_close: false,
             float_enabled: true,
             theme: ThemeMode::System,
+            password_save_enabled: true,
             hotkey_notice: String::new(),
         };
         assert!(!fallback_invalid_hotkey(&mut s));

@@ -14,11 +14,12 @@
  */
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, WebContentsView } from 'electron'
+import { app, BrowserWindow, Menu, WebContentsView } from 'electron'
 
 import { MAX_TABS, TAB_BAR_HEIGHT, type TabManager } from './tabs'
 import { CREDENTIALS_FILE, normalizeOrigin } from './credentials-logic'
 import { Probe, sleep, waitUntil } from './probe-infra'
+import type { Settings } from './settings'
 
 export interface TabsProbeContext {
   win: BrowserWindow
@@ -28,6 +29,9 @@ export interface TabsProbeContext {
   /** 设置窗查询 / 关闭（标签栏「设置」按钮的断言要用真实窗口，不是桩）。 */
   getSettingsWindow: () => BrowserWindow | null
   closeSettingsWindow: () => void
+  /** 读取 / 保存设置（P13 验证「保存网页登录账号密码」开关在页签模式同样生效）。 */
+  getSettings: () => Settings
+  saveSettings: (next: Settings) => void
 }
 
 /**
@@ -393,6 +397,18 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   const closeBaseCount = tabs.count // [home, opener]
   const ctrlW = (wc: Electron.WebContents) =>
     wc.sendInputEvent({ type: 'keyDown', keyCode: 'w', modifiers: ['control'] })
+  const ctrlWRepeat = (wc: Electron.WebContents) =>
+    wc.sendInputEvent({
+      type: 'keyDown',
+      keyCode: 'w',
+      modifiers: ['control', 'isautorepeat'],
+    })
+  // 默认应用菜单的 Window>Close 带 Ctrl+W accelerator：任何一次漏拦都会关宿主窗口。
+  p.check(
+    'P13 默认应用菜单已移除（Ctrl+W 没有可落的 Close accelerator）',
+    Menu.getApplicationMenu() === null,
+    JSON.stringify(Menu.getApplicationMenu()?.items.map((i) => i.label) ?? null)
+  )
 
   // ① 焦点在网页里（用户正在页面里操作）→ 内容视图那条通路
   const w1 = await tabs.spawnTab('about:blank')
@@ -445,6 +461,30 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
   p.check('P13 壳页面 keydown（Ctrl+W）经 invoke("close_tab") 关闭当前页签',
     closedByShellHandler && tabs.active?.label === opener,
     `count=${tabs.count} active=${tabs.active?.label}`)
+
+  // ⑤ 长按 Ctrl+W：首次关掉当前页签；后续 repeat 事件不连关，更不能漏落到默认菜单
+  //    或页面里。repeat 可能落在壳页面（刚关掉页签后焦点回收）或内容视图两条路都要验。
+  const w4 = await tabs.spawnTab('about:blank')
+  p.check('P13 前提：第四个临时页签创建并激活（长按路径）',
+    !!w4 && tabs.active?.label === w4 && tabs.count === closeBaseCount + 1,
+    `label=${w4} active=${tabs.active?.label} count=${tabs.count}`)
+  tabs.active!.view.webContents.focus()
+  ctrlW(tabs.active!.view.webContents)
+  const closedOnLongPressFirst = await waitUntil(async () => tabs.count === closeBaseCount, 2000)
+  await sleep(150)
+  win.webContents.focus()
+  ctrlWRepeat(win.webContents)
+  await sleep(300)
+  p.check('P13 长按 Ctrl+W（repeat 落壳页面）不连关页签、不关宿主窗口',
+    closedOnLongPressFirst && tabs.count === closeBaseCount &&
+      tabs.active?.label === opener && !win.isDestroyed(),
+    `首按已关=${closedOnLongPressFirst} count=${tabs.count} active=${tabs.active?.label} 窗口存活=${!win.isDestroyed()}`)
+  tabs.active!.view.webContents.focus()
+  ctrlWRepeat(tabs.active!.view.webContents)
+  await sleep(300)
+  p.check('P13 长按 Ctrl+W（repeat 落页签内容）不连关页签、不关宿主窗口',
+    tabs.count === closeBaseCount && tabs.active?.label === opener && !win.isDestroyed(),
+    `count=${tabs.count} active=${tabs.active?.label} 窗口存活=${!win.isDestroyed()}`)
   tabs.activate(opener)
   await sleep(100)
 
@@ -1001,6 +1041,28 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
     return v.includes('"u":"probeuser"') && v.includes('"p":"probepass123"')
   }, 4000)
   p.check('P13 页签模式：表单后插入不点击也自动填充', pwdLate, '4s 内未填充')
+  // P13 开关：关闭「保存网页登录账号密码」→ 页签模式登录成功也不落盘
+  ctx.saveSettings({ ...ctx.getSettings(), password_save_enabled: false })
+  rmSync(pwdFile, { force: true })
+  await pwc.loadURL(`${base}/login-success.html`)
+  await sleep(450)
+  await pwc.executeJavaScript(
+    `(() => { const u = document.getElementById('u'), pw = document.getElementById('p');
+       u.value = 'probeuser'; pw.value = 'probepass123';
+       document.getElementById('form').requestSubmit(); return true; })()`,
+    true
+  )
+  await waitUntil(async () => {
+    const href = (await pwc.executeJavaScript('location.href', true)) as string
+    return href.includes('/login-ok.html')
+  }, 4000)
+  await sleep(2500)
+  p.check(
+    'P13 关闭密码保存后：页签模式登录成功也不落盘',
+    readPwd().length === 0,
+    `entries=${JSON.stringify(readPwd())}`
+  )
+  ctx.saveSettings({ ...ctx.getSettings(), password_save_enabled: true })
   rmSync(pwdFile, { force: true })
 
   // ---------- P13b：页签内容页也注入了页内查找条（Ctrl+F） ----------
@@ -1035,6 +1097,265 @@ export async function runTabsProbe(ctx: TabsProbeContext): Promise<boolean> {
     tabFind.installed && tabFind.host && tabFind.count === '1/1' &&
       tabFind.highlighted && tabFind.closed,
     JSON.stringify(tabFind)
+  )
+
+  // ---------- P13c：页签内容页的 iframe 内文本也要能搜到 ----------
+  // tab-preload 经 WebContentsView 的 nodeIntegrationInSubFrames 进入子框架，只注入
+  // findbar worker，顶层控制器 postMessage 协调；断言计数 1/1 且高亮落在 iframe document。
+  await pwc.executeJavaScript(
+    `(() => {
+       const f = document.createElement('iframe');
+       f.id = '__w2a_tab_find_frame__';
+       f.srcdoc = '<!doctype html><html><body><p>w2aTabFrameToken</p></body></html>';
+       document.body.appendChild(f);
+       return true;
+     })()`,
+    true
+  )
+  const tabFrameReady = await waitUntil(async () => {
+    try {
+      return Boolean(await pwc.executeJavaScript(
+        `(() => { const f = document.getElementById('__w2a_tab_find_frame__');
+           return !!(f && f.contentWindow && f.contentWindow.__web2appFindFrameInstalled === true &&
+                     f.contentDocument && f.contentDocument.body); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 4000)
+  p.check('P13c 前提：页签内容页的 iframe 子框架已拿到查找条 worker', tabFrameReady, '4s 内未就绪')
+  await pwc.executeJavaScript("window.__web2appFind.search('w2aTabFrameToken'); true", true)
+  let tabFrameFound = { count: null as string | null, inChild: false }
+  await waitUntil(async () => {
+    try {
+      const raw = (await pwc.executeJavaScript(
+        `(() => {
+           const f = document.getElementById('__w2a_tab_find_frame__');
+           const host = document.getElementById('__web2app_findbar__');
+           const countEl = host && host.shadowRoot && host.shadowRoot.querySelector('.w2f-count');
+           const hl = f && f.contentWindow && f.contentWindow.CSS && f.contentWindow.CSS.highlights
+             ? f.contentWindow.CSS.highlights.get('web2app-find-current') : null;
+           return JSON.stringify({ count: countEl ? countEl.textContent : null, inChild: !!(hl && hl.size > 0) });
+         })()`,
+        true
+      )) as string
+      tabFrameFound = JSON.parse(raw) as { count: string | null; inChild: boolean }
+      return tabFrameFound.count === '1/1' && tabFrameFound.inChild
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    'P13c 页签内容页：iframe 内文本可被搜到（计数 1/1，高亮在子框架）',
+    tabFrameFound.count === '1/1' && tabFrameFound.inChild,
+    JSON.stringify(tabFrameFound)
+  )
+  await pwc.executeJavaScript(
+    `(() => {
+       window.__web2appFind.close();
+       const f = document.getElementById('__w2a_tab_find_frame__');
+       if (f) f.remove();
+       return true;
+     })()`,
+    true
+  )
+
+  // ---------- P13d：真实站点常见的 iframe 形态（shadow DOM / about:blank / 晚加载） ----------
+  // 共用 findbar.js 的三种增强：开放 shadow root 内的 iframe 可被发现、shadow root 里的
+  // 文本可被搜到、worker 就绪时发 hello 让顶层补发当前查询；about:blank 帧靠主进程补注入。
+  const findCount = async (): Promise<string | null> => {
+    const raw = (await pwc.executeJavaScript(
+      `(() => { const h = document.getElementById('__web2app_findbar__');
+         const c = h && h.shadowRoot && h.shadowRoot.querySelector('.w2f-count');
+         return c ? c.textContent : null; })()`,
+      true
+    )) as string | null
+    return raw
+  }
+
+  // ① iframe 在顶层页面的**开放 shadow root** 里（Web Components 常见；querySelectorAll 看不见）
+  await pwc.executeJavaScript(
+    `(() => {
+       const host = document.createElement('div');
+       host.id = '__w2a_find_shadow_host__';
+       document.body.appendChild(host);
+       const sr = host.attachShadow({ mode: 'open' });
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_shadow_frame__';
+       f.srcdoc = '<!doctype html><html><body><p>w2aShadowFrameToken</p></body></html>';
+       sr.appendChild(f);
+       window.__w2aShadowFrame = f;
+       return true;
+     })()`,
+    true
+  )
+  const shadowFrameReady = await waitUntil(async () => {
+    try {
+      return Boolean(await pwc.executeJavaScript(
+        `(() => { const f = window.__w2aShadowFrame;
+           return !!(f && f.contentWindow && f.contentWindow.__web2appFindFrameInstalled === true &&
+                     f.contentDocument && f.contentDocument.body &&
+                     f.contentDocument.body.textContent.indexOf('w2aShadowFrameToken') >= 0); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 4000)
+  p.check('P13d 前提：shadow DOM 内的 iframe 已拿到查找条 worker', shadowFrameReady, '4s 内未就绪')
+  await pwc.executeJavaScript("window.__web2appFind.search('w2aShadowFrameToken'); true", true)
+  let shadowFrameFound = { count: null as string | null, inChild: false }
+  await waitUntil(async () => {
+    try {
+      const raw = (await pwc.executeJavaScript(
+        `(() => {
+           const f = window.__w2aShadowFrame;
+           const hl = f && f.contentWindow && f.contentWindow.CSS && f.contentWindow.CSS.highlights
+             ? f.contentWindow.CSS.highlights.get('web2app-find-current') : null;
+           return JSON.stringify({ count: (() => { const h = document.getElementById('__web2app_findbar__');
+             const c = h && h.shadowRoot && h.shadowRoot.querySelector('.w2f-count');
+             return c ? c.textContent : null; })(), inChild: !!(hl && hl.size > 0) });
+         })()`,
+        true
+      )) as string
+      shadowFrameFound = JSON.parse(raw) as { count: string | null; inChild: boolean }
+      return shadowFrameFound.count === '1/1' && shadowFrameFound.inChild
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    'P13d shadow DOM 内的 iframe：文本可被搜到（计数 1/1，高亮在子框架）',
+    shadowFrameFound.count === '1/1' && shadowFrameFound.inChild,
+    JSON.stringify(shadowFrameFound)
+  )
+
+  // ② 文字在 iframe 自己的开放 shadow root 里（Lit 等组件把正文渲染进 shadow DOM）
+  await pwc.executeJavaScript(
+    `(() => {
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_shadowtext_frame__';
+       f.srcdoc = '<!doctype html><html><body><div id="h"></div><script>' +
+         'document.getElementById("h").attachShadow({mode:"open"}).innerHTML="<p>w2aShadowTextToken</p>"' +
+         '</script></body></html>';
+       document.body.appendChild(f);
+       return true;
+     })()`,
+    true
+  )
+  const shadowTextReady = await waitUntil(async () => {
+    try {
+      return Boolean(await pwc.executeJavaScript(
+        `(() => { const f = document.getElementById('__w2a_find_shadowtext_frame__');
+           const h = f && f.contentDocument && f.contentDocument.getElementById('h');
+           return !!(f && f.contentWindow && f.contentWindow.__web2appFindFrameInstalled === true &&
+                     h && h.shadowRoot && h.shadowRoot.textContent.indexOf('w2aShadowTextToken') >= 0); })()`,
+        true
+      ))
+    } catch {
+      return false
+    }
+  }, 4000)
+  p.check('P13d 前提：iframe 内 shadow root 已渲染文本', shadowTextReady, '4s 内未就绪')
+  await pwc.executeJavaScript("window.__web2appFind.search('w2aShadowTextToken'); true", true)
+  const shadowTextCount = await waitUntil(async () => {
+    try {
+      return (await findCount()) === '1/1'
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    'P13d iframe 内 shadow root 的文本可被搜到（计数 1/1）',
+    shadowTextCount,
+    `count=${await findCount()}`
+  )
+
+  // ③ about:blank + document.write 的 iframe：Electron preload 不进这种帧；主进程在
+  //    子框架加载完成 / 真实 Ctrl+F（before-input-event）时补注入，worker 按 document 判重。
+  await pwc.executeJavaScript(
+    `(() => {
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_blank_frame__';
+       document.body.appendChild(f);
+       setTimeout(() => {
+         f.contentDocument.open();
+         f.contentDocument.write('<!doctype html><html><body><p>w2aBlankFrameToken</p></body></html>');
+         f.contentDocument.close();
+       }, 80);
+       return true;
+     })()`,
+    true
+  )
+  await sleep(350)
+  pwc.sendInputEvent({ type: 'keyDown', keyCode: 'f', modifiers: ['control'] })
+  pwc.sendInputEvent({ type: 'keyUp', keyCode: 'f', modifiers: ['control'] })
+  await sleep(200)
+  await pwc.executeJavaScript("window.__web2appFind.search('w2aBlankFrameToken'); true", true)
+  let blankFrameFound = { count: null as string | null, inChild: false }
+  await waitUntil(async () => {
+    try {
+      const raw = (await pwc.executeJavaScript(
+        `(() => {
+           const f = document.getElementById('__w2a_find_blank_frame__');
+           const hl = f && f.contentWindow && f.contentWindow.CSS && f.contentWindow.CSS.highlights
+             ? f.contentWindow.CSS.highlights.get('web2app-find-current') : null;
+           return JSON.stringify({ count: (() => { const h = document.getElementById('__web2app_findbar__');
+             const c = h && h.shadowRoot && h.shadowRoot.querySelector('.w2f-count');
+             return c ? c.textContent : null; })(), inChild: !!(hl && hl.size > 0) });
+         })()`,
+        true
+      )) as string
+      blankFrameFound = JSON.parse(raw) as { count: string | null; inChild: boolean }
+      return blankFrameFound.count === '1/1' && blankFrameFound.inChild
+    } catch {
+      return false
+    }
+  }, 3000)
+  p.check(
+    'P13d about:blank iframe（document.write）：主进程补注入后文本可被搜到（计数 1/1）',
+    blankFrameFound.count === '1/1' && blankFrameFound.inChild,
+    JSON.stringify(blankFrameFound)
+  )
+
+  // ④ 先搜索、后加载的 iframe：worker 就绪发 hello，顶层把当前查询补发过去（无需重输）
+  await pwc.executeJavaScript("window.__web2appFind.search('w2aLateFrameToken'); true", true)
+  await sleep(300) // 让「无结果」落定，模拟用户已搜过一次
+  await pwc.executeJavaScript(
+    `(() => {
+       const f = document.createElement('iframe');
+       f.id = '__w2a_find_late_frame__';
+       f.srcdoc = '<!doctype html><html><body><p>w2aLateFrameToken</p></body></html>';
+       document.body.appendChild(f);
+       return true;
+     })()`,
+    true
+  )
+  const lateFrameCount = await waitUntil(async () => {
+    try {
+      return (await findCount()) === '1/1'
+    } catch {
+      return false
+    }
+  }, 4000)
+  p.check(
+    'P13d 晚加载的 iframe：worker 就绪后自动补发当前查询（计数从无结果变为 1/1）',
+    lateFrameCount,
+    `count=${await findCount()}`
+  )
+  await pwc.executeJavaScript(
+    `(() => {
+       window.__web2appFind.close();
+       for (const id of ['__w2a_find_shadow_host__', '__w2a_find_shadowtext_frame__',
+                         '__w2a_find_blank_frame__', '__w2a_find_late_frame__']) {
+         const el = document.getElementById(id);
+         if (el) el.remove();
+       }
+       window.__w2aShadowFrame = null;
+       return true;
+     })()`,
+    true
   )
 
   // ---------- P17：Ctrl+Tab 切换页签 + 拖出页签成独立窗口（首页不可拖） ----------

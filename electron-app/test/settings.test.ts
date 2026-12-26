@@ -45,6 +45,7 @@ const SEED = {
   minimize_on_close: true,
   float_enabled: true,
   theme: 'dark',
+  password_save_enabled: true,
   window: { x: 1, y: 2, width: 800, height: 600, maximized: true },
   float_window: { x: 3, y: 4, width: 84, height: 84, edge: 'left' },
 }
@@ -69,6 +70,7 @@ test('saveSettings：只替换设置段，两段几何原样保留', async () =>
     minimize_on_close: false,
     float_enabled: false,
     theme: 'dark' as const,
+    password_save_enabled: true,
   })
   const out = readRaw(loc)
   assert.deepEqual(out.window, SEED.window, 'window 段被设置保存抹掉了')
@@ -108,7 +110,7 @@ test('updateDocument(float_window)：只替换 float_window 段，其余原样�
 
 // ---------- ④ 键序固定 + 原子写无临时文件残留 ----------
 
-test('writeDocument 经 updateDocument：键序「设置五键 → window → float_window」且无 tmp 残留', async () => {
+test('writeDocument 经 updateDocument：键序「设置六键 → window → float_window」且无 tmp 残留', async () => {
   const { updateDocument } = await ready
   const { loc, dir } = makeLoc()
   seed(loc)
@@ -116,7 +118,7 @@ test('writeDocument 经 updateDocument：键序「设置五键 → window → fl
   const out = readRaw(loc)
   assert.deepEqual(
     Object.keys(out),
-    ['wake_hotkey', 'tray_enabled', 'minimize_on_close', 'float_enabled', 'theme', 'window', 'float_window'],
+    ['wake_hotkey', 'tray_enabled', 'minimize_on_close', 'float_enabled', 'theme', 'password_save_enabled', 'window', 'float_window'],
     '键序与 Tauri 侧 store.rs::DocOut 字段序不一致'
   )
   // 原子写：临时文件必须已被 rename 收走（坏了会留下 .tmp-*）。
@@ -159,6 +161,7 @@ test('mergeIncomingSettings：只提交三个开关时，wake_hotkey 原样保�
     minimize_on_close: true,
     float_enabled: true,
     theme: 'system' as const,
+    password_save_enabled: true,
   }
   // 兜底设置页（FALLBACK_HTML）的提交形态：没有 wake_hotkey 这个键。
   const next = mergeIncomingSettings(
@@ -179,6 +182,7 @@ test('mergeIncomingSettings：整份提交按页面值生效；hotkey 缺修饰�
     minimize_on_close: false,
     float_enabled: false,
     theme: 'system' as const,
+    password_save_enabled: true,
   }
   const full = mergeIncomingSettings(
     {
@@ -205,6 +209,7 @@ test('mergeIncomingSettings：非对象入参 / 结构坏掉的 hotkey 一律沿
     minimize_on_close: false,
     float_enabled: true,
     theme: 'dark' as const,
+    password_save_enabled: true,
   }
   assert.deepEqual(mergeIncomingSettings(null, cur), cur)
   assert.deepEqual(mergeIncomingSettings(undefined, cur), cur)
@@ -222,6 +227,7 @@ test('mergeIncomingSettings：显式提交但类型不对的布尔按严格语�
     minimize_on_close: true,
     float_enabled: true,
     theme: 'light' as const,
+    password_save_enabled: true,
   }
   const next = mergeIncomingSettings({ tray_enabled: 'true', minimize_on_close: 1 }, cur)
   assert.equal(next.tray_enabled, false, '字符串 "true" 不得当成 true（与旧 normalizeIncoming 一致）')
@@ -250,10 +256,61 @@ test('mergeIncomingSettings：缺省 theme 沿用当前值（兜底页不得把�
     minimize_on_close: false,
     float_enabled: false,
     theme: 'dark' as const,
+    password_save_enabled: true,
   }
   assert.equal(mergeIncomingSettings({ tray_enabled: true }, cur).theme, 'dark')
   assert.equal(mergeIncomingSettings({ theme: 'light' }, cur).theme, 'light')
   assert.equal(mergeIncomingSettings({ theme: 'bogus' }, cur).theme, 'dark')
+})
+
+// ---------- ⑥c 密码保存开关：默认开启、旧文件缺字段按 true 解析、缺省提交沿用当前 ----------
+
+test('password_save_enabled：缺省 / 旧 settings.json 无字段 → 默认开启（不影响已有安装）', async () => {
+  const { parseSettings, DEFAULT_SETTINGS } = await ready
+  assert.equal(DEFAULT_SETTINGS.password_save_enabled, true, '默认必须开启密码保存')
+  assert.equal(parseSettings({}).password_save_enabled, true, '空对象必须按开启解析')
+  assert.equal(
+    parseSettings({
+      wake_hotkey: { ctrl: false, alt: true, shift: false, key: 'Digit4' },
+      tray_enabled: true,
+      minimize_on_close: false,
+      float_enabled: false,
+      theme: 'dark',
+    }).password_save_enabled,
+    true,
+    '旧版 settings.json（无该字段）升级后必须继续保存密码'
+  )
+  assert.equal(parseSettings({ password_save_enabled: false }).password_save_enabled, false)
+  assert.equal(parseSettings({ password_save_enabled: 'false' }).password_save_enabled, false)
+})
+
+test('mergeIncomingSettings：password_save_enabled 缺省沿用当前值，可显式关闭', async () => {
+  const { mergeIncomingSettings } = await ready
+  const cur = {
+    wake_hotkey: { ctrl: false, alt: false, shift: false, key: '' },
+    tray_enabled: false,
+    minimize_on_close: false,
+    float_enabled: false,
+    theme: 'system' as const,
+    password_save_enabled: true,
+  }
+  // 兜底设置页只提交三个开关：不得把密码保存悄悄重置成默认值
+  assert.equal(
+    mergeIncomingSettings({ tray_enabled: true }, cur).password_save_enabled,
+    true,
+    '缺省字段必须沿用当前值'
+  )
+  assert.equal(
+    mergeIncomingSettings({ password_save_enabled: false }, cur).password_save_enabled,
+    false,
+    '显式关闭必须生效'
+  )
+  const closed = { ...cur, password_save_enabled: false }
+  assert.equal(
+    mergeIncomingSettings({ tray_enabled: true }, closed).password_save_enabled,
+    false,
+    '当前为关闭时，缺省字段必须保持关闭'
+  )
 })
 
 // ---------- ⑦ 兜底设置页提交形态回归守卫（H-2） ----------

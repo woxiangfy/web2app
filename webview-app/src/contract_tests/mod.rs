@@ -5,6 +5,7 @@
 //!   · `top_bar_style_contract` —— 多页签标签栏与单窗口标题栏的关键配色逐字一致；
 //!   · `tab_home_marker_contract` —— 「首页」页签固定第一位、不可关闭；
 //!   · `webview2_password_autosave` —— WebView2 密码自动保存开关（Windows）；
+//!   · `password_save_setting_contract` —— 「保存网页登录账号密码」开关（跨壳 / 跨平台）；
 //!   · `loading_mode_contract` —— 加载层模式标记必须在 OVERLAY_SCRIPT 之前注册（跨平台）；
 //!   · `diagnostics_visibility_contract` —— 屏幕上的技术细节由打包参数 `debug` 决定：
 //!     loading.js 的诊断总闸 / notes 短路 / 两壳注入标记 / Electron 文案与 Chromium 日志；
@@ -84,6 +85,9 @@ mod tab_home_marker_contract;
 
 #[cfg(test)]
 mod webview2_password_autosave;
+
+#[cfg(test)]
+mod password_save_setting_contract;
 
 #[cfg(test)]
 mod loading_mode_contract;

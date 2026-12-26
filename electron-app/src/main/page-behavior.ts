@@ -46,10 +46,10 @@ import {
   rmSync,
   unlinkSync,
 } from 'node:fs'
-import type { BrowserWindow, Session, WebContents } from 'electron'
+import type { BrowserWindow, Session, WebContents, WebFrameMain } from 'electron'
 import { isSplashUrl } from './nav-text'
 
-const { app, clipboard, dialog, Menu } = electron
+const { app, clipboard, dialog, Menu, webFrameMain } = electron
 
 // ---------------------------------------------------------------------------
 // 纯函数区（零 Electron 调用，可直接单测）
@@ -93,7 +93,38 @@ export function isDevtoolsKey(input: KeyInputLike | null | undefined): boolean {
 }
 
 /**
- * 是否是「关闭当前页签」的那次按键：**Ctrl+W**，且不带 Shift / Alt / Meta。
+ * 是否是页内查找的快捷键 **Ctrl/Cmd+F**（不带 Shift / Alt）。
+ *
+ * 与 `findbar.js` 的 `isFindShortcut` 同一判据：按键本身仍由页面主世界的查找条脚本处理
+ * （它要在捕获阶段 `stopImmediatePropagation` 抢在站点之前）；主进程这里**不拦**
+ * （不 `preventDefault`），只在同一次按键时给子框架补注入查找条 worker（见
+ * `attachFindbarFrameInjection`）。
+ */
+export function isFindKey(input: KeyInputLike | null | undefined): boolean {
+  if (!input || input.type !== 'keyDown') return false
+  if (input.alt || input.shift) return false
+  if (!input.control && !input.meta) return false
+  return input.key === 'f' || input.key === 'F'
+}
+
+/**
+ * 是否是「Ctrl+W 这一组合」（**不论是否长按 repeat**）。
+ *
+ * 与 `isCloseTabKey` 分开的原因：长按产生的 repeat 事件**不执行关闭**，但必须照样
+ * `preventDefault()`。否则它会漏给页面，并在 Electron 默认应用菜单存在时命中
+ * `Window > Close` 的 `CommandOrControl+W` accelerator —— 直接关掉宿主窗口。
+ */
+function isCloseTabChord(input: KeyInputLike | null | undefined): boolean {
+  if (!input || input.type !== 'keyDown') return false
+  if (input.control !== true || input.shift || input.alt || input.meta) return false
+  // `key` 在按住 Ctrl 时仍是 'w'；同时接受 'W'（大写锁定开着时个别布局会给大写）
+  // ⚠️ 不要改成按 `input.code` 兜底：`code` 按 US 布局命名，AZERTY 上「生出 w 的物理键」
+  //   是 KeyZ ⇒ 用户按 Ctrl+Z（撤销）会被当成 Ctrl+W 关掉页签。双壳契约测试正反两项钉住。
+  return input.key === 'w' || input.key === 'W'
+}
+
+/**
+ * 是否是「关闭当前页签」的那次按键：**Ctrl+W**，且不带 Shift / Alt / Meta、不是长按。
  *
  * 为什么自己做判断而不是给窗口挂菜单 accelerator：本壳是**无边框自绘标题栏**（没有系统菜单
  * 栏），而 Ctrl+W 必须由主进程在 `before-input-event` 里先接住 —— 否则远程页面自己的
@@ -105,15 +136,10 @@ export function isDevtoolsKey(input: KeyInputLike | null | undefined): boolean {
  *   · `altKey` / `metaKey`：只认最窄的那个组合，避免与输入法 / 系统组合键撞车；
  *   · `isAutoRepeat`：长按不连关。浏览器会连关，但桌面壳里一按到底烧掉整叠页签是不可逆的
  *     体验事故（页签状态不再有历史栈），宁可要求「按一次关一个」。
+ *     ⚠️ 但「不关」不等于「不拦」：`attachCloseTabShortcut` 仍会 `preventDefault()` repeat。
  */
 export function isCloseTabKey(input: KeyInputLike | null | undefined): boolean {
-  if (!input || input.type !== 'keyDown') return false
-  if (input.control !== true || input.shift || input.alt || input.meta) return false
-  if (input.isAutoRepeat) return false
-  // `key` 在按住 Ctrl 时仍是 'w'；同时接受 'W'（大写锁定开着时个别布局会给大写）
-  // ⚠️ 不要改成按 `input.code` 兜底：`code` 按 US 布局命名，AZERTY 上「生出 w 的物理键」
-  //   是 KeyZ ⇒ 用户按 Ctrl+Z（撤销）会被当成 Ctrl+W 关掉页签。双壳契约测试正反两项钉住。
-  return input.key === 'w' || input.key === 'W'
+  return isCloseTabChord(input) && !input?.isAutoRepeat
 }
 
 /**
@@ -323,8 +349,11 @@ export function attachDevtools(wc: WebContents, enabled: boolean): void {
  *   ② 壳页面（`index.ts`）—— 用户点过标签栏（或刚关掉一个页签）时焦点在壳上。
  *
  * ⚠️⚠️ `event.preventDefault()` 不可省：不拦的话这次按键会继续派发给页面与菜单快捷键 ——
- *   页面若自己也处理 Ctrl+W 就会「关页签 + 页面动作」双触发；而菜单若带 close 角色的
- *   accelerator，还会顺带把窗口一起关掉。
+ *   页面若自己也处理 Ctrl+W 就会「关页签 + 页面动作」双触发；而 Electron 默认菜单若未移除，
+ *   还会顺带把窗口一起关掉（现已在 `index.ts` 启动时 `Menu.setApplicationMenu(null)`）。
+ *   **长按 repeat 也必须先 `preventDefault()`**（只是不执行 `onClose`）：之前按
+ *   `isCloseTabKey` 整条早退，repeat 漏给默认菜单 `Window > Close`（Ctrl+W）⇒ 长按一下
+ *   就把宿主窗口关了 —— 这是「有多个页签却整个程序关闭」的根因。
  *
  * ⚠️ 回调里**不要**同步关闭 `wc` 所属的视图：本处理器正跑在 `wc` 的事件派发栈里，就地
  * `webContents.close()` 属于「在自己的回调里销毁自己」。调用方（tab-spawn / index）用
@@ -332,9 +361,9 @@ export function attachDevtools(wc: WebContents, enabled: boolean): void {
  */
 export function attachCloseTabShortcut(wc: WebContents, onClose: () => void): void {
   wc.on('before-input-event', (event, input) => {
-    if (!isCloseTabKey(input)) return
+    if (!isCloseTabChord(input)) return
     event.preventDefault()
-    onClose()
+    if (isCloseTabKey(input)) onClose()
   })
 }
 
@@ -435,6 +464,52 @@ export function attachContentBehaviors(
   attachContextMenu(wc, opts.openSettings)
   attachReloadShortcut(wc, () => wc.reload())
   attachZoomShortcut(wc)
+}
+
+/**
+ * 给**内容页**的所有子框架补注入页内查找条 worker（`findbar.js` 子框架分支）。
+ *
+ * 为什么 preload 已经经 `nodeIntegrationInSubFrames` 进了子框架，主进程还要做一遍：
+ *   · Electron 的 preload **不会**进入动态创建且没导航的 `about:blank` 帧（实测：iframe
+ *     直接 `contentDocument.write()` 的页面，子框架里根本没有 preload）；而这类帧在旧式
+ *     页面 / 报表 / 编辑器里很常见。
+ *   · `document.open()` 会清掉 window 上的监听器但保留全局变量 —— 在 `did-frame-finish-load`
+ *     之后才写入的 about:blank 帧，前面注入的 worker 监听会被清掉，需要在用户按 Ctrl+F
+ *     时再补一次（`findbar.js` 按 document 身份判重，不会重复安装）。
+ *
+ * 两个时机：① 子框架加载完成；② 用户按 Ctrl+F（**不** `preventDefault`，按键仍交给页面
+ * 主世界的查找条脚本处理）。只挂内容页 webContents —— 壳页面 / 设置窗不挂。
+ */
+export function attachFindbarFrameInjection(wc: WebContents, readSrc: () => string): void {
+  const inject = (frame: WebFrameMain | null | undefined): void => {
+    if (!frame) return
+    const src = readSrc()
+    if (!src) return
+    try {
+      const ret = frame.executeJavaScript(src, true) as unknown
+      if (ret && typeof (ret as Promise<unknown>).catch === 'function') {
+        ;(ret as Promise<unknown>).catch(() => {})
+      }
+    } catch {
+      /* 帧已销毁 / 正在导航：忽略（下一次加载完成或 Ctrl+F 会再补） */
+    }
+  }
+  wc.on('before-input-event', (_e, input) => {
+    if (!isFindKey(input)) return
+    let frames: WebFrameMain[] = []
+    try {
+      frames = wc.mainFrame.framesInSubtree
+    } catch {
+      return
+    }
+    for (const frame of frames) {
+      if (frame !== wc.mainFrame) inject(frame)
+    }
+  })
+  wc.on('did-frame-finish-load', (_e, isMainFrame, processId, routingId) => {
+    if (isMainFrame) return
+    inject(webFrameMain.fromId(processId, routingId))
+  })
 }
 
 /** 把菜单动作落到目标 `WebContents` 上。 */

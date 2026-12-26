@@ -344,6 +344,45 @@ pub(crate) fn attach_webview_hooks(
     });
 }
 
+/// 当前设置里的「保存网页登录账号密码」开关（状态未托管时按默认开启）。
+fn password_save_enabled(app: &tauri::AppHandle) -> bool {
+    app.try_state::<crate::settings::SettingsState>()
+        .map(|st| {
+            st.0.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .password_save_enabled
+        })
+        .unwrap_or(true)
+}
+
+/// 在单个 CoreWebView2 上设置网页密码自动保存开关（极老运行时 cast 失败静默跳过）。
+fn set_password_autosave(core: &ICoreWebView2, enabled: bool) {
+    if let Ok(settings) = unsafe { core.Settings() } {
+        if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
+            unsafe {
+                let _ = settings4.SetIsPasswordAutosaveEnabled(enabled);
+            }
+        }
+    }
+}
+
+/// 把「保存网页登录账号密码」开关应用到**全部已存在窗口**的 WebView2（设置页保存切换时调用）。
+///
+/// 该属性是 per-webview 的；只在新窗口注册钩子时设置会导致「改了开关要重启才生效」。
+/// 多页签 / 拖出窗 / 设置窗都在 `webview_windows()` 里逐一套用；`with_webview` 在窗口销毁后
+/// 投递失败只记诊断日志，不影响设置保存本身。
+pub(crate) fn apply_password_autosave(app: &tauri::AppHandle, enabled: bool) {
+    for (label, win) in app.webview_windows() {
+        if let Err(e) = win.with_webview(move |wv| {
+            if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+                set_password_autosave(&core, enabled);
+            }
+        }) {
+            dlog!("[webview_hooks] 应用密码保存开关失败（窗口 {label}）：{e}");
+        }
+    }
+}
+
 /// 在已就绪的 `CoreWebView2` 上真正注册各个事件处理器。
 ///
 /// 由 [`attach_webview_hooks`] 在主线程（即 `with_webview` 闭包内）调用。
@@ -393,21 +432,20 @@ fn register_webview_hooks(
     // --- 0b) 网页登录密码自动保存（对齐 Electron 壳的 Chromium 默认行为）---
     // WebView2 的 IsPasswordAutosaveEnabled【默认 false】：既不弹「保存/更新密码？」气泡，
     // 也不保存新密码（MSDN：默认值 false；一般表单自动填充是另一个独立开关、默认 true）。
-    // 这里显式置 true 后：登录表单提交会询问是否保存，已保存凭据下次访问自动填充。
+    // 故默认按设置置 true：登录表单提交会询问是否保存，已保存凭据下次访问自动填充。
+    // 2026-12-25：设置页新增「保存网页登录账号密码」开关（settings.json 的
+    // `password_save_enabled`，默认 true）—— 每个窗口注册钩子时按**当前设置**设置；
+    // 设置页保存切换时由 [`apply_password_autosave`] 立即应用到已存在的全部窗口。
     // 所有窗口共用同一个 WebView2 用户数据目录（见 config::data_dir），故多页签下每个 tab
     // 保存的密码互通；设置页「清除全部浏览数据」（ClearBrowsingDataAll）会把密码一并清掉。
+    // MSDN：关闭后不再保存新密码 / 不弹保存提示，但**已保存的密码仍会自动填充**（与 Electron
+    // 自研密码管理器的关闭语义对齐：只停「保存」，lookup 仍放行）。
     //
     // 接口门槛：ICoreWebView2Settings4 需要 WebView2 Runtime 1.0.902.49+（2021 年起随
     // 系统分发，现存机器基本都满足）。cast 失败的极老运行时静默跳过、保持默认行为 ——
     // 与下载（ICoreWebView2_4）、右键菜单（ICoreWebView2_11）钩子同口径：单项不可用绝不
     // 影响其它钩子注册。该属性是 per-webview 的，所以每个窗口注册钩子时各设一次。
-    if let Ok(settings) = unsafe { core.Settings() } {
-        if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
-            unsafe {
-                let _ = settings4.SetIsPasswordAutosaveEnabled(true);
-            }
-        }
-    }
+    set_password_autosave(&core, password_save_enabled(app));
 
     // --- 1) 新窗口请求：多页签模式新开 tab；单窗口模式改为「当前窗口导航到该地址」---
     let app_for_nw = app.clone();

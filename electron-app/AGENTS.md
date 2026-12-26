@@ -94,12 +94,21 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
    再写 `app.isPackaged ? … : …` 三元；判据用 `app.isPackaged`，**不是**「文件是否存在」（`stage`
    会在开发目录生成 `out/inject/`）。导航失败文案 / 内部页判定同理：`nav-text.ts` 单一真源。
 17. **preload 不得相对 require**：`preload.ts` / `shell-preload.ts` / `settings-preload.ts` /
-   `tab-preload.ts`（页签内容页最小 preload，注入 `window.web2appExtra` + 页内查找条 `findbar.js`（经 `w2a:tab-findbar`）+ 网页登录账号密码管理）都跑在
+   `tab-preload.ts`（页签内容页最小 preload，注入 `window.web2appExtra` + 页内查找条 `findbar.js`（经 `w2a:findbar-src`，顶层 + 子框架）+ 网页登录账号密码管理）都跑在
    `sandbox: true` 渲染进程里（Electron 45 起 `require` **只放行 `electron`**，`events` / `timers` / `url`
    三个 shim 与 `Buffer` / `setImmediate` / `clearImmediate` 全局一并移除）。需要共享的桥逻辑
    只能在**文件内**分块，跨文件的形状一致性由 `test/preload-contract.test.ts` 锁（不抽共享模块）；
    `tab-preload` 的装配（tabs.ts 真传 / index.ts 真装配 / 通道真注册）由 `test/tab-preload.test.ts` 锁，
    运行期由 `probe --tabs` 的 P2b 两条成对断言负责。
+   ⚠️ 两 preload 另各有一段逐字一致的 `installRandomUuidPolyfill()`（`// ---- randomuuid-polyfill:begin/end ----`，
+   `test/pdf-viewer-polyfill.test.ts` 锁一致 + 行为）：非 localhost 明文 http 下 Electron 自带 PDF 查看器
+   因 `crypto.randomUUID` 不暴露整页空白，preload 在任何框架都先补齐（仅缺失时，RFC 4122 v4；
+   顶层/子框架分支之前调用）。
+   ⚠️ **PDF 查看器帧里不能 postMessage**：子框架注入的 `findbar.js` worker 会被 `nodeIntegrationInSubFrames`
+   带进 PDF 查看器扩展帧与内嵌 PDF 帧，它在 MimeHandlerView 帧里发 `postMessage` 会让主进程以 bad IPC
+   终止整个渲染进程（页签灰白、无报错、标题不更新）；`findbar.js::isFindbarExcludedFrame()` 负责识别并跳过
+   （扩展协议 / `application/pdf` / `location.ancestorOrigins` 含扩展源），不得删。守卫：Rust ⑤e +
+   `test/findbar-pdf-guard.test.ts`。
    ⚠️ **页签内容页不得挂 `preload.js`**：它会把自绘标题栏 / 加载层注入内容页，而页签模式的标题栏
    属于壳页面 `shell.html` —— 挂上去就是两条标题栏。内容页需要新数据时，往 `tab-preload.ts` 加。
 18. **网页登录账号密码保存是 Electron 自研**（Tauri 走 WebView2 原生 `IsPasswordAutosaveEnabled`）：
@@ -131,6 +140,12 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
    为假（不在等待落盘）时早退；**新文档 1.2s 确认探针必须在触发时重新判 `stagedHere`**，否则
    用户在本页刚提交、表单还没消失时会被探针按 `still-login` 丢掉暂存（同日两个真 bug，探针 18i/18j）；
    **不得在 Tauri 侧也注入这段**（WebView2 已原生弹一次，会双弹窗）。
+   **密码保存开关 `password_save_enabled`**（2026-12-25，默认 `true`；旧 `settings.json` 缺字段时 `parseSettings` 按 `true` 解析，
+   `mergeIncomingSettings` 缺省沿用当前值 —— 兜底设置页 `FALLBACK_HTML` 只提交部分开关时不得清掉它）：关闭后
+   `w2a:pwd-stage` / `w2a:pwd-commit` 返回 `{ ok: false, reason: 'disabled' }`（不暂存、不落盘，两 preload 对 `disabled`
+   不打「输入不合法」告警），**`w2a:pwd-lookup` 不拦截**（已保存密码仍自动填充，与 Tauri 侧 WebView2
+   `IsPasswordAutosaveEnabled=false` 语义一致）；`AppIpcDeps.getSettings` 是运行期读取入口（`index.ts` 接
+   `() => runtimeSettings`，页签探针上下文同样注入）。清除已保存密码仍走设置页「清除全部」或气泡「删除」。
 19. **包内 sidecar 的存在性由配置决定，不是「永远随包」**：`electron-builder.yml` 的 `afterPack`
     （`scripts/after-pack.cjs`）读 `out/config.json` 调 `src/main/sidecar-ship.ts`，内部复用运行期
     `navigate.ts::needsSidecar` —— `proxy_enabled=false` 且 `app_url` 是**字符串**时删掉
@@ -159,10 +174,10 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 | 资源路径（`paths.ts`）、导航失败文案 / 内部页判定（`nav-text.ts`） | `unit` + `smoke` + `probe` |
 | 自定义协议（`protocols.ts`，含 `/retry` 闸门） | `unit` + `probe` + `真机点启动页重试` |
 | 任何 preload（`src/renderer/*preload.ts`） | `unit`（`preload-contract`）+ `probe` |
-| 账号密码保存（`credentials*.ts`、`w2a:pwd-*`、两 preload 密码段） | `unit`（`credentials` + `password-contract`）+ `probe`（第 18 节）+ `probe --tabs`（P13）+ 真机登录一次 |
+| 账号密码保存（`credentials*.ts`、`w2a:pwd-*`、两 preload 密码段、`password_save_enabled` 开关） | `unit`（`credentials` + `password-contract`）+ `probe`（第 18 节，含 18k/18l）+ `probe --tabs`（P13）+ 真机登录一次 |
 | sidecar 参数拼装 / 可执行文件定位（`sidecar.ts`） | `unit` + `probe` |
 | 导航状态机（`navigation.ts`：target 缓存 / 自动 bootstrap 名额 / 重试重置） | `unit` + `probe` |
-| 启动日志（`startup-log.ts`）、`debug` 开关与 `silenceConsole()`、Chromium 日志静音（`--log-level=3` / `--disable-logging`）、屏幕诊断门控（`DIAG_MARKER` + `navFailText` / `parseAppUrl` / `sidecarFailureText` 的 `debug` 参数） | `smoke` + `unit`（`nav-text` / `navigation`）+ 跨壳守卫 `webview-app/src/contract_tests/diagnostics_visibility_contract.rs` |
+| 启动日志（`startup-log.ts`）、`debug` 开关与 `silenceConsole()`、Chromium 日志静音（`--log-level=3` / `--disable-logging`）、屏幕诊断门控（`DIAG_MARKER` + `navFailText` / `parseAppUrl` / `sidecarFailureText` 的 `debug` 参数）、导航/外部协议诊断（`nav-diagnostics.ts`：`will-frame-navigate` 外部 scheme 请求 + 渲染进程控制台 warning/error / 关键字） | `smoke` + `unit`（`nav-text` / `nav-diagnostics` / `navigation`）+ 跨壳守卫 `webview-app/src/contract_tests/diagnostics_visibility_contract.rs` |
 | 打包配置 / 出包前后 | `probe` + `真机双击产物` + 核对包内无 `out/main/probe*`（`prune` 与 asar 反向断言）+ 核对 `resources/sidecar/w2a-proxy.exe` 与 `needsSidecar` 一致（`afterPack` + asar **双向**断言） |
 | 任何提交前 | `typecheck` |
 
@@ -175,7 +190,13 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 
 | 日期 | 摘要 |
 |---|---|
-| 2026-12-23 | **sidecar 改静态链接 CRT（去掉 `VCRUNTIME140.dll` 依赖）**：某台干净 Windows 报「sidecar 在握手前退出（code=3221225781 / 0xC0000135）」，根因是 `w2a-proxy.exe` 动态 CRT 导入 `VCRUNTIME140.dll`；`pnpm run sidecar` 改走 `scripts/build-sidecar.mjs`（`RUSTFLAGS` 仅本次 `-p w2a-proxy` 加 `+crt-static`，编完用 `scripts/pe-imports.cjs` 复核导入表，命中运行库即失败）。新单测 `test/sidecar-crt.test.ts`（4 条，合成 PE + 接线守卫）；unit **257/257**、typecheck ✅。详见 [docs/build-package.md](docs/build-package.md) 与 [../docs/changes/2026-12-23.md](../docs/changes/2026-12-23.md) |
+| 2026-12-25 | **网页登录密码保存开关（`password_save_enabled`，默认开启）**：设置页新增「保存网页登录账号密码」复选框（双壳共用 `settings.html`）；`Settings` / `DEFAULT_SETTINGS` / `parseSettings` 默认 `true`（旧 `settings.json` 缺字段按 `true` 解析，不影响已有安装），`mergeIncomingSettings` 缺省沿用当前值；主进程 `getSettings()` 注入，关闭后 `w2a:pwd-stage` / `w2a:pwd-commit` 返回 `{ok:false, reason:'disabled'}`（不暂存、不落盘），`w2a:pwd-lookup` 不拦截（已保存密码仍自动填充，对齐 WebView2 原生语义），两 preload 对 `disabled` 不打假告警；Tauri 侧 `save_settings` 变化时 `apply_password_autosave` 遍历窗口 `SetIsPasswordAutosaveEnabled`。测试：`settings.test.ts` +2、`password-contract.test.ts` +1、Rust 跨壳契约 `password_save_setting_contract.rs`、探针新增设置页开关 / 18k / 18l / P13 断言。typecheck ✅、unit **277/277**、单窗探针 **195/195**、页签 **108/108**、`cargo test --all` **390 passed / 6 ignored**。全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md) |
+| 2026-12-25 | **修复「打印预览页签空白」真根因：findbar 子框架 worker 杀掉 PDF 查看器渲染进程**（全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md)）：`tab-preload`/`preload` 在 `nodeIntegrationInSubFrames` 下把 `findbar.js` 也注入 PDF 查看器扩展帧（`chrome-extension://mhjfb…`）与其内嵌 PDF 帧，worker 启动即 `window.parent.postMessage({t:'h'})`，Electron 45.3.2 在这类 MimeHandlerView 帧里直接 `Terminating renderer for bad IPC message, reason 319` ⇒ 整页灰白、无报错、标题不更新（前三轮看到的 `crypto.randomUUID` 报错只是被它抢先一步的现象）。修复：`webview-app/src/findbar.js` 新增 `isFindbarExcludedFrame()`，子框架分支先判排除（扩展协议 / `application/pdf` / `location.ancestorOrigins` 含扩展源）再 `installFrameWorker()`；新增 `test/findbar-pdf-guard.test.ts`（5 条，vm 真跑 findbar.js）+ Rust 契约 ⑤e `findbar_skips_pdf_viewer_frames`。typecheck ✅、unit **274/274**、单窗探针 **190/190**、页签 **107/107**、`cargo test --all` 全绿 |
+| 2026-12-24 | **Ctrl+W 长按关掉整个宿主窗口修复**：根因 = Electron 默认应用菜单 `Window > Close`（Ctrl+W accelerator）+ `isCloseTabKey` 对 `isAutoRepeat` 返回 false 且 `attachCloseTabShortcut` 未命中即 return ⇒ 长按 repeat 不 `preventDefault`、漏到默认菜单关闭宿主 `BrowserWindow`。修复：①`whenReady` 首行 `Menu.setApplicationMenu(null)`（建窗前；单窗口 Ctrl+W 不再关窗，与 Tauri 对齐）；②拆分 `isCloseTabChord` / `isCloseTabKey`，`attachCloseTabShortcut` 对所有 Ctrl+W 组合（含 repeat）先 `preventDefault`，仅非 repeat 触发关闭；③Tauri `tab_keys.js` / `shell.html` 的 repeat 分支同样吞掉按键但不 emit；④unit +1、P13 运行时 +4（菜单 null / 壳与内容两条 repeat 路径）、Rust 契约守卫 +2 断言；反向对照已做。typecheck ✅、unit **258/258**、单窗探针 **184/184**、页签 **99/99**、smoke ✅、`cargo test --all` **381 passed / 6 ignored**。详见 [../docs/changes/2026-12-24.md](../docs/changes/2026-12-24.md) |
+| 2026-12-25 | **DEBUG 诊断第二轮：页签提交 / 标题 / 文档响应头**（PDF 空白页签修复后仍空白，需定位环节；全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md)）：`nav-diagnostics.ts` 增记主框架提交（status + `briefUrl` 压缩 FilePath 长 token）、子框架提交（chrome-extension 查看器帧 / PDF 帧）、页面标题；新增 `attachResponseDiagnostics(session)` 用 `webRequest.onHeadersReceived` 仅记主/子框架的 PDF / DynamaticExport 响应 `wc / status / ct / len / disp`，`index.ts` 在 DEBUG 下挂 `defaultSession`；`tab-spawn.ts` 记 `新建页签：wc=<id>` 以便与响应 wc 对应。typecheck ✅、unit **269/269**、单窗探针 **190/190**、页签 **107/107** |
+| 2026-12-25 | **修复「点打印后打印预览页签空白」**（真机日志 + Electron 45.3.2 实测，全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md)）：ERP 在 `http://内网主机:端口`（非 localhost，非安全上下文）点打印时 `window.open` 打开 `application/pdf`（`DynamaticExport…pdf`），Electron 内置 PDF 查看器脚本首屏 `crypto.randomUUID()` 抛 TypeError ⇒ 页签只剩底色（同地址在 Chrome 正常，因为扩展页是安全上下文）。修复：`preload.ts` / `tab-preload.ts` 在顶层/子框架分支之前调 `installRandomUuidPolyfill()`（逐字一致段 + `test/pdf-viewer-polyfill.test.ts` 锁一致与行为；仅缺失时用 `crypto.getRandomValues` 按 RFC 4122 v4 补齐，不覆盖已有实现）。验证：typecheck ✅、unit **266/266**、单窗探针 **190/190**、页签 **107/107**；实测非安全源 PDF 恢复渲染、无报错 |
+| 2026-12-25 | **DEBUG 诊断补齐「外部协议请求 + 渲染进程控制台」**（ERP 打印插件排障，全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md)）：根因线索 = WebClientPrint 6 的 `getPrinters()` 用 `<a href="webclientprintvi:…">` 合成点击拉起本机 `wcpp.exe`，不经过 `window.open`、壳无 `will-navigate` 钩子、Chromium 的拒绝文案只在渲染进程控制台 ⇒ 原 debug 日志一个字都看不到。新增 `nav-text.ts::externalSchemeOf` + `nav-diagnostics.ts::attachNavDiagnostics`（`will-frame-navigate` 外部 scheme 记「外部协议请求」，`console-message` 记 warning/error 及协议关键字，**只记录不改行为**），仅 `DEBUG` 挂在主窗/独立窗（`wireCommonWindow`）与页签内容视图（`tab-spawn`）；启动摘要增「运行环境：Electron / Chrome / Node 版本 + 平台」。`unit` **262/262**、typecheck ✅、单窗探针 **190/190**、页签 **107/107** |
+| 2026-12-25 | **修复 Ctrl+F 搜不到 iframe 内文字**：`findbar.js` 改为顶层控制器 + 子框架 worker（`postMessage` 协议 `q/s/r/v/o/h`，同源/跨源/嵌套通用，子框架内 Ctrl+F 也上抛打开顶层）；Electron 内容窗口（单窗口/拖出/页签 `WebContentsView`）开 `nodeIntegrationInSubFrames`，两 preload 子框架分支只注入公开 `findbar.js`（不暴露窗口桥/extra）；`w2a:tab-findbar` 更名 `w2a:findbar-src`（不限框架、校验宿主/内容 sender）。**补丁（真实站点形态）**：开放 shadow root 内 iframe / 文本遍历；`attachFindbarFrameInjection` 主进程补注入（`did-frame-finish-load` + Ctrl+F `before-input-event`，覆盖 preload 不进的 about:blank 帧，三条内容页路径都挂）；worker 监听函数复用 + `documentElement` 识别 `document.open()` 重写；`h` hello 让晚加载 iframe 自动补收当前查询。unit **259/259**、单窗探针 **190/190**、页签 **107/107**。全文见 [../docs/changes/2026-12-25.md](../docs/changes/2026-12-25.md) |
 | 2026-12-23 | **窗口主题设置 + 页内查找条（Ctrl+F）**：`settings` 新增 `theme`（`system`/`light`/`dark`，缺省 `system`，保存落盘成功后 `nativeTheme.themeSource = mode`，启动建窗前先写入）；`findbar.js`（双壳共用）经 `staged-inject.cjs` 清单分发，单窗口走 bootstrap `findbarJs` + `preload.ts`，页签内容页走 `w2a:tab-findbar` + `tab-preload.ts`。unit **253/253**、单窗探针 **184/184**、页签 **95/95**。全文见 [../docs/changes/2026-12-23.md](../docs/changes/2026-12-23.md) |
 | 2026-12-19 | **架构与组织结构复查 + 小问题收口**：依赖图 50 文件 0 环；收拢主窗 / 拖出窗骨架与接线、单窗 / 页签内容行为挂载、页签删除收尾、IPC 信任例外统一入口；补齐 stage 默认模板字段并有测试对照。待决策 4 项见 [../docs/changes/2026-12-19.md](../docs/changes/2026-12-19.md) 与 [../docs/electron-app-architecture-review-2026-12-19.md](../docs/electron-app-architecture-review-2026-12-19.md)。unit 250/250、单窗探针 181/181、页签 94/94 |
 | 2026-12-05 | **CI 出包 NSIS 步骤红灯（pwsh 拆参数）**：windows runner 默认 shell 是 pwsh，`-c.extraMetadata.distribution=nsis` 被拆成 `-c` + `.extraMetadata.distribution=nsis`，electron-builder 把后者当 config 文件读 ⇒ `ENOENT`。修法：`electron-ci.yml` 出包步骤加 `shell: bash`（与 `electron-build-custom.yml` 一致）；`check-workflows.py` 新增静态守卫（`--selftest` 13 → 22 条）。全文见根 `docs/changes/2026-12-05.md` |
@@ -189,7 +210,7 @@ pnpm run dist:all        # 绿色版 + 安装版一次出齐
 |---|---|
 | [docs/build-package.md](docs/build-package.md) | pnpm 与镜像、打包坑表、手动打包 workflow、产物核对、绿色版形态、SmartScreen |
 | [docs/runtime-data.md](docs/runtime-data.md) | `data_dir` 语义、日志开关与落点、`config.json` 随 asar 与严格校验、`app_name` / `title` |
-| [docs/settings-runtime.md](docs/settings-runtime.md) | 运行期 `settings.json`（含窗口主题 `theme`）、行为契约表（托盘 / 关闭 / 几何 / 主题）、设置窗与命令白名单 |
+| [docs/settings-runtime.md](docs/settings-runtime.md) | 运行期 `settings.json`（含窗口主题 `theme`、密码保存开关 `password_save_enabled`）、行为契约表（托盘 / 关闭 / 几何 / 主题 / 密码保存）、设置窗与命令白名单 |
 | [docs/probe-sidecar.md](docs/probe-sidecar.md) | `launch.cjs` 必要性、sidecar 进程间契约、探针覆盖明细、安全基线、占位符契约 |
 | [docs/float-ball.md](docs/float-ball.md) | 桌面悬浮球：IPC / 布局常量 / `placeFloat`、v1.68–v1.80 演进、守卫与真机验证 |
 | [docs/titlebar-scrollbar.md](docs/titlebar-scrollbar.md) | 自绘标题栏与页面滚动条：换滚动根契约、对照实验、判据表与 diag 工具 |

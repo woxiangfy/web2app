@@ -75,8 +75,13 @@
         //   Electron 侧 isCloseTabKey 同样只看 key —— 双壳判据必须字面一致。
         var isW = e.key === 'w' || e.key === 'W';
         if (!isW) return;
-        // 长按不连关（与 Electron 侧 isAutoRepeat 排除同一取舍）。
-        if (e.repeat) return;
+        // 长按不连关（与 Electron 侧 isAutoRepeat 排除同一取舍）；但重复事件仍要吃掉：
+        // 只 return 不 preventDefault 的话，页面自己的 Ctrl+W 会在长按时反复触发。
+        if (e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         // 吃掉这次按键：页面自己的 Ctrl+W 不再触发，也不再冒泡到页面别处的监听。
         e.preventDefault();
         e.stopPropagation();

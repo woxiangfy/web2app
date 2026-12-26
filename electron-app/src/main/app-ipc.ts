@@ -19,6 +19,7 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import type { AppConfig } from './config'
 import type { CredentialStore, SaveResult } from './credentials'
 import type { ResolvedTarget } from './navigate'
+import type { Settings } from './settings'
 import type { TabManager } from './tabs'
 import { assertTrustedSender, isTrustedSender } from './ipc-guard'
 import { canHistoryGoBack, canHistoryGoForward } from './page-behavior'
@@ -59,6 +60,11 @@ export interface AppIpcDeps {
   isContentSender: (webContentsId: number) => boolean
   /** 账号密码存储（Electron 自研，见 credentials.ts） */
   credentials: CredentialStore
+  /**
+   * 当前运行期设置（内存态）：账号密码 IPC 据此执行「保存网页登录账号密码」开关
+   * （`password_save_enabled=false` 时拒绝暂存/落盘；查询仍放行，已保存密码继续自动填充）。
+   */
+  getSettings: () => Settings
 }
 
 export function registerAppIpc(deps: AppIpcDeps): () => void {
@@ -66,7 +72,7 @@ export function registerAppIpc(deps: AppIpcDeps): () => void {
   registerTabsIpc(deps)
   registerBootstrapIpc(deps)
   registerTabExtraIpc(deps)
-  registerTabFindbarIpc(deps)
+  registerFindbarIpc(deps)
   const clearStaged = registerCredentialIpc(deps)
   registerAuthHandler(deps)
   // 返回「清掉待落盘暂存」的钩子：设置页「清除全部浏览数据」必须一起用 —— 否则一份仍在
@@ -319,16 +325,18 @@ function registerTabExtraIpc(deps: AppIpcDeps): void {
 }
 
 /**
- * 页签内容页取页内查找条脚本（Ctrl+F，见 `webview-app/src/findbar.js`）。
+ * 内容页取页内查找条脚本（Ctrl+F，见 `webview-app/src/findbar.js`）。
  *
- * 通道与 `w2a:tab-extra` 同性质：只下发一份公开的前端脚本（页签内容页本身就跑远程页面），
- * 不涉及任何窗口能力；闸门同样只到「顶层框架」。脚本在 `tab-preload.ts` 里经
- * `webFrame.executeJavaScript` 注入主世界（document-start 时机，与 Tauri init script 对齐）。
+ * 消费方：`tab-preload.ts`（页签内容页顶层 + 子框架）、`preload.ts` 的子框架分支
+ * （单窗口模式下 preload 也会进 iframe，见 `index.ts::windowBaseOptions` 的 `subFrames`）。
+ *
+ * 只下发一份公开的前端脚本（内容页本身就跑远程页面），不涉及任何窗口能力，因此
+ * 不限顶层框架；但仍校验 sender 属于可信宿主 / 内容页，避免被设置窗等内部页面误取。
  */
-function registerTabFindbarIpc(deps: AppIpcDeps): void {
-  ipcMain.on('w2a:tab-findbar', (e) => {
-    if (e.senderFrame !== e.sender.mainFrame) {
-      console.warn('[web2app] 拒绝子框架读取页内查找脚本')
+function registerFindbarIpc(deps: AppIpcDeps): void {
+  ipcMain.on('w2a:findbar-src', (e) => {
+    if (!isHostSender(e.sender.id, deps) && !deps.isContentSender(e.sender.id)) {
+      console.warn(`[web2app] 拒绝页内查找脚本请求（sender.id=${e.sender.id}）`)
       e.returnValue = ''
       return
     }
@@ -387,6 +395,8 @@ function registerCredentialIpc(deps: AppIpcDeps): () => void {
     return e.senderFrame.url
   }
 
+  // 查询不做开关拦截：与 WebView2 一致 —— 关闭「保存网页登录账号密码」只停新密码保存，
+  // 已保存的凭据仍回填自动填充（要清掉已有凭据走设置页「清除全部」或气泡「删除」）。
   ipcMain.handle('w2a:pwd-lookup', (e) => {
     const url = assertContentSender(e)
     return deps.credentials.lookup(url)
@@ -394,6 +404,10 @@ function registerCredentialIpc(deps: AppIpcDeps): () => void {
 
   ipcMain.handle('w2a:pwd-stage', (e, args: unknown) => {
     const url = assertContentSender(e)
+    // 设置页开关关闭：不临时暂存，preload 也不会提示「登录成功后自动保存」。
+    if (!deps.getSettings().password_save_enabled) {
+      return { ok: false, reason: 'disabled' } satisfies SaveResult
+    }
     const o = (args ?? {}) as { username?: unknown; password?: unknown }
     const username = typeof o.username === 'string' ? o.username.slice(0, 256) : ''
     const password = typeof o.password === 'string' ? o.password : ''
@@ -415,6 +429,8 @@ function registerCredentialIpc(deps: AppIpcDeps): () => void {
     const s = staged.get(e.sender.id)
     if (!s) return { ok: false, reason: 'none' }
     staged.delete(e.sender.id)
+    // 提交后、确认登录成功前用户关掉了「保存网页登录账号密码」：丢弃暂存，绝不在关闭后落盘。
+    if (!deps.getSettings().password_save_enabled) return { ok: false, reason: 'disabled' }
     // 新页面仍有可见密码框（登录失败重载 / 多步登录）：丢弃暂存，绝不覆盖已存密码。
     if (hasPasswordField) return { ok: false, reason: 'still-login' }
     const r = await deps.credentials.save(s.origin, {
